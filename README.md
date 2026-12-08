@@ -37,3 +37,7 @@ A zero-dependency, local-first billing, inventory, quotation, and client order m
 docker build -t vanyabill .
 docker run -d -p 8080:8080 -v vanyabill_data:/app/data --name vanyabill vanyabill
 ```
+
+## AI & Developer Continuation
+
+See [`AI_HANDOFF.md`](./AI_HANDOFF.md) for full architecture, database schema, API endpoints, business rules, and next planned milestones.
