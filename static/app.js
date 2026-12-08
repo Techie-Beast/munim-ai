@@ -104,74 +104,86 @@ function renderPrintableBillHTML(bill, biz) {
     )
     .join("");
 
+  const fullAddr = [biz.business_address, biz.business_city, biz.business_state && biz.business_pincode ? `${biz.business_state}-${biz.business_pincode}` : ""].filter(Boolean).join(", ");
+  const sigImg = biz.signature_data ? `<img src="${biz.signature_data}" alt="Signature" style="max-height:48px;display:block;margin:4px 0 2px auto;" />` : `<div style="height:36px;"></div>`;
+
   return `
     <div class="doc-sheet">
       <div class="no-print" style="display:flex;justify-content:space-between;margin-bottom:16px;">
         <button class="btn btn-outline" onclick="window.location.hash=''; init();">Back to App</button>
         <button class="btn btn-primary" onclick="window.print()">Print / Save PDF</button>
       </div>
-      <div class="doc-head">
+      <div style="display:flex;justify-content:space-between;font-size:12px;font-weight:600;margin-bottom:6px;">
+        <span>${biz.business_gstin ? "GSTIN: " + esc(biz.business_gstin) : ""}</span>
+        <span>Mob. No.: ${esc(biz.business_phone || "")}</span>
+      </div>
+      <div class="doc-head" style="align-items:center;">
         <div>
-          <h2 style="margin:0;color:#c81d11;">${esc(biz.business_name || "VanyaTraders")} (${esc(biz.brand_name || "VanyaSure")})</h2>
-          <div style="font-size:12.5px;color:#475569;margin-top:4px;">
-            ${esc(biz.business_address || "")}<br>
-            Phone: ${esc(biz.business_phone || "")} | Email: ${esc(biz.business_email || "")}
-            ${biz.business_gstin ? `<br><strong>GSTIN:</strong> ${esc(biz.business_gstin)}` : ""}
+          <h2 style="margin:0;color:#0f172a;letter-spacing:0.5px;">VT ${esc((biz.business_name || "VANYA TRADERS").toUpperCase())}</h2>
+          <div style="font-size:12px;color:#475569;margin-top:3px;">
+            ${esc(fullAddr)}<br>
+            E-mail: ${esc(biz.business_email || "")}
           </div>
         </div>
         <div style="text-align:right;">
-          <span class="badge ${bill.bill_type === "B2B" ? "badge-b2b" : "badge-b2c"}">${esc(bill.bill_type)} INVOICE</span>
-          <h3 style="margin:6px 0 2px;">${esc(bill.bill_number)}</h3>
-          <div style="font-size:12.5px;color:#475569;">Date: ${esc(bill.bill_date)}</div>
-          <div style="font-size:12.5px;margin-top:4px;">Payment: <strong>${esc(bill.payment_status)}</strong> (${esc(bill.payment_mode)})</div>
+          <span class="badge ${bill.bill_type === "B2B" ? "badge-b2b" : "badge-b2c"}">${esc(bill.bill_type)} INVOICE / CHALLAN</span>
+          <h3 style="margin:4px 0 2px;">S. No. ${esc(bill.bill_number)}</h3>
+          <div style="font-size:12px;color:#475569;">Date: ${esc(bill.bill_date)}</div>
         </div>
       </div>
 
-      <div style="display:flex;justify-content:space-between;margin-bottom:18px;gap:20px;flex-wrap:wrap;">
+      <div style="display:flex;justify-content:space-between;margin-bottom:14px;gap:20px;flex-wrap:wrap;">
         <div>
-          <div style="font-size:11px;text-transform:uppercase;color:#64748b;font-weight:700;">Billed To</div>
-          <strong>${esc(bill.customer_name)}</strong><br>
-          ${bill.customer_address ? esc(bill.customer_address) + "<br>" : ""}
-          ${bill.customer_phone ? "Phone: " + esc(bill.customer_phone) + "<br>" : ""}
-          ${bill.customer_gstin ? `<strong>GSTIN:</strong> ${esc(bill.customer_gstin)}` : "<em>Unregistered / Non-GSTIN</em>"}
+          <div style="font-size:12px;"><strong>M/s.</strong> ${esc(bill.customer_name)}</div>
+          <div style="font-size:12px;color:#475569;">
+            ${bill.customer_address ? esc(bill.customer_address) + " | " : ""}
+            ${bill.customer_phone ? "Mob: " + esc(bill.customer_phone) + " | " : ""}
+            ${bill.customer_gstin ? `GSTIN: ${esc(bill.customer_gstin)}` : "Non-GSTIN"}
+          </div>
+          <div style="font-size:11.5px;margin-top:6px;font-style:italic;">Please receive the following goods in good condition.</div>
         </div>
-        <div style="text-align:right;">
-          <div style="font-size:11px;text-transform:uppercase;color:#64748b;font-weight:700;">Delivery Status</div>
-          <strong>${esc(bill.delivery_status)}</strong><br>
+        <div style="text-align:right;font-size:12px;">
+          <div>Payment: <strong>${esc(bill.payment_status)}</strong> (${esc(bill.payment_mode)})</div>
+          <div>Delivery: <strong>${esc(bill.delivery_status)}</strong></div>
           ${bill.delivery_status === "DELIVERED"
-            ? `<small>Confirmed via ${esc(bill.delivery_confirmation_method)} on ${esc(bill.delivered_at)}</small>`
+            ? `<small>Via ${esc(bill.delivery_confirmation_method)} (${esc(bill.delivered_at)})</small>`
             : `<small>Delivery OTP: <strong>${esc(bill.delivery_otp)}</strong></small>`}
         </div>
       </div>
 
       <table>
         <thead>
-          <tr><th>#</th><th>Item &amp; SKU</th><th class="num">Qty</th><th class="num">Rate</th><th class="num">GST</th><th class="num">Total</th></tr>
+          <tr><th>S. No.</th><th>Particulars</th><th class="num">Quantity</th><th class="num">Rate</th><th class="num">GST</th><th class="num">Remarks / Total</th></tr>
         </thead>
         <tbody>${rows}</tbody>
       </table>
 
-      <div style="display:flex;justify-content:flex-end;margin-top:16px;">
-        <table style="width:320px;">
-          <tr><td>Subtotal</td><td class="num">${fmtINR(bill.subtotal)}</td></tr>
+      <div style="display:flex;justify-content:flex-end;margin-top:14px;">
+        <table style="width:340px;">
+          <tr><td>Bill Subtotal</td><td class="num">${fmtINR(bill.subtotal)}</td></tr>
           ${bill.cgst_total > 0 ? `<tr><td>CGST</td><td class="num">${fmtINR(bill.cgst_total)}</td></tr><tr><td>SGST</td><td class="num">${fmtINR(bill.sgst_total)}</td></tr>` : ""}
           ${bill.igst_total > 0 ? `<tr><td>IGST</td><td class="num">${fmtINR(bill.igst_total)}</td></tr>` : ""}
           ${bill.delivery_cost > 0 ? `<tr><td>Delivery Charges</td><td class="num">${fmtINR(bill.delivery_cost)}</td></tr>` : ""}
           ${bill.label_printing_cost > 0 ? `<tr><td>One-Time Label Printing Cost</td><td class="num">${fmtINR(bill.label_printing_cost)}</td></tr>` : ""}
           ${bill.discount_amount > 0 ? `<tr><td>Discount</td><td class="num">-${fmtINR(bill.discount_amount)}</td></tr>` : ""}
-          <tr><th>Grand Total</th><th class="num" style="font-size:16px;color:#0f172a;">${fmtINR(bill.grand_total)}</th></tr>
+          <tr><th>Current Bill Total</th><th class="num">${fmtINR(bill.grand_total)}</th></tr>
+          <tr><td>Back Bal (Previous Balance)</td><td class="num">${fmtINR(bill.previous_balance || 0)}</td></tr>
+          <tr><th>Total Bal (Net Receivable)</th><th class="num" style="font-size:16px;color:#0f172a;">${fmtINR(bill.total_balance ?? bill.grand_total)}</th></tr>
         </table>
       </div>
 
-      ${bill.notes ? `<p style="margin-top:14px;font-size:12.5px;color:#475569;"><strong>Notes:</strong> ${esc(bill.notes)}</p>` : ""}
+      ${bill.notes ? `<p style="margin-top:12px;font-size:12px;color:#475569;"><strong>Notes:</strong> ${esc(bill.notes)}</p>` : ""}
+
+      <div style="display:flex;justify-content:space-between;align-items:flex-end;margin-top:28px;padding-top:12px;">
+        <div style="font-size:12.5px;">___________________________<br><strong>Customer's Signature</strong></div>
+        <div style="text-align:right;font-size:12.5px;">${sigImg}<strong>For ${esc((biz.business_name || "VANYA TRADERS").toUpperCase())}</strong></div>
+      </div>
 
       <div class="doc-slip">
-        <strong>Delivery Boy / Paper Bill Confirmation Slip</strong> (For customers without phone/OTP)
-        <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:10px;font-size:12.5px;">
-          <div>Bill Ref: <strong>${esc(bill.bill_number)}</strong> | Amount: <strong>${fmtINR(bill.grand_total)}</strong></div>
+        <strong>Delivery Boy Offline Confirmation</strong> (For customers without phone/OTP)
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:8px;font-size:12px;">
+          <div>S. No.: <strong>${esc(bill.bill_number)}</strong></div>
           <div>Delivery Boy Name: _______________________</div>
-          <div>Receiver Signature: _______________________</div>
-          <div>Date &amp; Time Received: ___________________</div>
         </div>
       </div>
     </div>`;
@@ -435,10 +447,17 @@ function renderApp() {
               <span>+ Create Sales Invoice</span>
               <span>▾</span>
             </button>
-            <div id="create-dd" class="create-dropdown" style="display:none;">
-              <button onclick="showCreateMenu=false;openCreateBillModal('B2B')">+ New B2B Invoice (GST / Tax)</button>
-              <button onclick="showCreateMenu=false;openCreateBillModal('B2C')">+ New B2C Invoice (Retail)</button>
-              <button onclick="showCreateMenu=false;openCreateQuoteModal()">+ New Custom Quotation</button>
+            <div id="create-dd" class="create-dropdown" style="display:none;max-height:70vh;overflow-y:auto;">
+              <div style="padding:6px 12px;font-size:10px;font-weight:700;color:#64748b;background:#f8fafc;">GENERAL</div>
+              <button onclick="showCreateMenu=false;openAddCustomerModal()">Create Party</button>
+              <button onclick="showCreateMenu=false;openAddSkuModal(false)">Create Item</button>
+              <div style="padding:6px 12px;font-size:10px;font-weight:700;color:#64748b;background:#f8fafc;">SALES TRANSACTIONS</div>
+              <button onclick="showCreateMenu=false;openCreateBillModal('B2B')">B2B Sales Invoice</button>
+              <button onclick="showCreateMenu=false;openCreateBillModal('B2C')">B2C Sales Invoice</button>
+              <button onclick="showCreateMenu=false;openCreateQuoteModal()">Quotation</button>
+              <button onclick="showCreateMenu=false;openCreateBillModal('B2C')">Delivery Challan / Paper Bill</button>
+              <div style="padding:6px 12px;font-size:10px;font-weight:700;color:#64748b;background:#f8fafc;">PURCHASE &amp; COSTS</div>
+              <button onclick="showCreateMenu=false;openMfgCostModal()">Label Printing Cost / Expense</button>
             </div>
           </div>` : ""}
         ${navHTML}
@@ -1271,41 +1290,103 @@ async function submitClientLogin(e) {
 }
 
 /* ---------------- Settings ---------------- */
+let pendingSignatureData = null;
+
+function handleSignatureFile(input) {
+  const file = input.files?.[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = () => {
+    pendingSignatureData = reader.result;
+    const prev = document.getElementById("sig-preview");
+    if (prev) prev.innerHTML = `<img src="${pendingSignatureData}" style="max-height:64px;" />`;
+  };
+  reader.readAsDataURL(file);
+}
+
 function renderSettings() {
   const s = state.settings;
+  const sig = pendingSignatureData !== null ? pendingSignatureData : (s.signature_data || "");
   return `
-    <div class="topbar"><h2>Business Settings</h2></div>
-    <div class="card">
-      <form onsubmit="saveSettings(event)">
-        <div class="form-grid">
-          <div class="field"><label>Business Name</label><input id="s-bname" value="${esc(s.business_name || "")}" /></div>
-          <div class="field"><label>Brand Name</label><input id="s-brand" value="${esc(s.brand_name || "")}" /></div>
-          <div class="field"><label>Phone</label><input id="s-phone" value="${esc(s.business_phone || "")}" /></div>
-          <div class="field"><label>Email</label><input id="s-email" value="${esc(s.business_email || "")}" /></div>
-          <div class="field"><label>GSTIN</label><input id="s-gstin" value="${esc(s.business_gstin || "")}" /></div>
-          <div class="field"><label>State</label><input id="s-state" value="${esc(s.business_state || "Haryana")}" /></div>
+    <div class="topbar">
+      <div><h2>Business Settings</h2><small style="color:#64748b;">Edit Your Company Settings And Information</small></div>
+    </div>
+    <form onsubmit="saveSettings(event)">
+      <div class="dash-split">
+        <div class="card">
+          <div class="field"><label>Business Name *</label><input id="s-bname" required value="${esc(s.business_name || "")}" /></div>
+          <div class="form-grid">
+            <div class="field"><label>Company Phone Number</label><input id="s-phone" value="${esc(s.business_phone || "")}" /></div>
+            <div class="field"><label>Company E-Mail</label><input id="s-email" value="${esc(s.business_email || "")}" /></div>
+          </div>
+          <div class="field"><label>Billing Address</label><textarea id="s-addr" rows="2">${esc(s.business_address || "")}</textarea></div>
+          <div class="form-grid">
+            <div class="field"><label>State</label><input id="s-state" value="${esc(s.business_state || "Haryana")}" /></div>
+            <div class="field"><label>Pincode</label><input id="s-pin" value="${esc(s.business_pincode || "")}" /></div>
+            <div class="field"><label>City</label><input id="s-city" value="${esc(s.business_city || "")}" /></div>
+          </div>
+          <div class="form-grid">
+            <div class="field"><label>Are you GST Registered?</label>
+              <select id="s-gstreg"><option value="Yes" ${s.gst_registered !== "No" ? "selected" : ""}>Yes</option><option value="No" ${s.gst_registered === "No" ? "selected" : ""}>No</option></select>
+            </div>
+            <div class="field"><label>GSTIN</label><input id="s-gstin" value="${esc(s.business_gstin || "")}" /></div>
+            <div class="field"><label>PAN Number</label><input id="s-pan" value="${esc(s.business_pan || "")}" /></div>
+          </div>
+          <div class="form-grid">
+            <label style="display:flex;align-items:center;gap:6px;font-size:13px;"><input type="checkbox" id="s-einv" ${s.enable_einvoicing === "1" ? "checked" : ""} /> Enable e-Invoicing</label>
+            <label style="display:flex;align-items:center;gap:6px;font-size:13px;"><input type="checkbox" id="s-tds" ${s.enable_tds === "1" ? "checked" : ""} /> Enable TDS</label>
+            <label style="display:flex;align-items:center;gap:6px;font-size:13px;"><input type="checkbox" id="s-tcs" ${s.enable_tcs === "1" ? "checked" : ""} /> Enable TCS</label>
+          </div>
         </div>
-        <div class="field"><label>Address</label><input id="s-addr" value="${esc(s.business_address || "")}" /></div>
-        <button class="btn btn-primary" type="submit">Save Settings</button>
-      </form>
-    </div>`;
+
+        <div class="card">
+          <div class="form-grid">
+            <div class="field"><label>Business Type</label><input id="s-btype" value="${esc(s.business_type || "Distributor")}" /></div>
+            <div class="field"><label>Industry Type</label><input id="s-ind" value="${esc(s.industry_type || "FMCG")}" /></div>
+          </div>
+          <div class="field"><label>Business Registration Type</label><input id="s-reg" value="${esc(s.registration_type || "Sole Proprietorship")}" /></div>
+          <div class="field"><label>Brand Name</label><input id="s-brand" value="${esc(s.brand_name || "VanyaSure")}" /></div>
+          <div class="field" style="margin-top:10px;">
+            <label>Signature (shown on invoices &amp; paper bills)</label>
+            <div id="sig-preview" style="border:1.5px dashed #cbd5e1;border-radius:8px;padding:12px;min-height:80px;display:flex;align-items:center;justify-content:center;background:#f8fafc;">
+              ${sig ? `<img src="${sig}" style="max-height:64px;" />` : `<span style="color:#94a3b8;font-size:12px;">No signature uploaded</span>`}
+            </div>
+            <div style="display:flex;gap:8px;margin-top:8px;">
+              <input type="file" accept="image/*" onchange="handleSignatureFile(this)" />
+              ${sig ? `<button type="button" class="btn btn-sm btn-danger" onclick="pendingSignatureData='';renderApp()">Remove</button>` : ""}
+            </div>
+          </div>
+          <button class="btn btn-primary" style="width:100%;justify-content:center;margin-top:14px;" type="submit">Save Changes</button>
+        </div>
+      </div>
+    </form>`;
 }
 
 async function saveSettings(e) {
   e.preventDefault();
-  await api("/api/settings", {
-    method: "POST",
-    body: JSON.stringify({
-      business_name: document.getElementById("s-bname").value,
-      brand_name: document.getElementById("s-brand").value,
-      business_phone: document.getElementById("s-phone").value,
-      business_email: document.getElementById("s-email").value,
-      business_gstin: document.getElementById("s-gstin").value,
-      business_state: document.getElementById("s-state").value,
-      business_address: document.getElementById("s-addr").value,
-    }),
-  });
-  toast("Settings saved!");
+  const payload = {
+    business_name: document.getElementById("s-bname").value,
+    brand_name: document.getElementById("s-brand").value,
+    business_phone: document.getElementById("s-phone").value,
+    business_email: document.getElementById("s-email").value,
+    business_address: document.getElementById("s-addr").value,
+    business_state: document.getElementById("s-state").value,
+    business_pincode: document.getElementById("s-pin").value,
+    business_city: document.getElementById("s-city").value,
+    gst_registered: document.getElementById("s-gstreg").value,
+    business_gstin: document.getElementById("s-gstin").value,
+    business_pan: document.getElementById("s-pan").value,
+    business_type: document.getElementById("s-btype").value,
+    industry_type: document.getElementById("s-ind").value,
+    registration_type: document.getElementById("s-reg").value,
+    enable_einvoicing: document.getElementById("s-einv").checked ? "1" : "0",
+    enable_tds: document.getElementById("s-tds").checked ? "1" : "0",
+    enable_tcs: document.getElementById("s-tcs").checked ? "1" : "0",
+  };
+  if (pendingSignatureData !== null) payload.signature_data = pendingSignatureData;
+  await api("/api/settings", { method: "POST", body: JSON.stringify(payload) });
+  pendingSignatureData = null;
+  toast("Business Settings saved!");
   await loadAll();
   renderApp();
 }

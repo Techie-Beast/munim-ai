@@ -289,15 +289,33 @@ def init_db() -> None:
             """
         )
 
+        # Safe column migrations for existing local DBs
+        cols = {r[1] for r in conn.execute("PRAGMA table_info(bills)").fetchall()}
+        if "previous_balance" not in cols:
+            conn.execute("ALTER TABLE bills ADD COLUMN previous_balance REAL NOT NULL DEFAULT 0")
+        if "total_balance" not in cols:
+            conn.execute("ALTER TABLE bills ADD COLUMN total_balance REAL NOT NULL DEFAULT 0")
+
         # Seed default settings only if missing (never overwrite existing user data)
         defaults = {
-            "business_name": "VanyaTraders",
+            "business_name": "Vanya Traders",
             "brand_name": "VanyaSure",
-            "business_address": "Village & P.O. Tigaon, Distt. Faridabad, Haryana - 121101",
-            "business_phone": "+91 7011588082",
+            "business_address": "Nagar Mansion, Street No. 4, Hanuman Nagar, Bharat Colony, Sector-87",
+            "business_city": "Faridabad",
+            "business_pincode": "121002",
+            "business_phone": "8510802777",
             "business_email": "vanyatraders.co@gmail.com",
-            "business_gstin": "",
+            "business_gstin": "06AYBPN9942K1ZY",
+            "business_pan": "AYBPN9942K",
             "business_state": "Haryana",
+            "gst_registered": "Yes",
+            "business_type": "Distributor",
+            "industry_type": "FMCG",
+            "registration_type": "Sole Proprietorship",
+            "enable_einvoicing": "0",
+            "enable_tds": "0",
+            "enable_tcs": "0",
+            "signature_data": "",
             "b2b_seq": "1",
             "b2c_seq": "1",
             "quote_seq": "1",
@@ -857,8 +875,14 @@ class VanyaBillHandler(BaseHTTPRequestHandler):
                 return
 
             if path == "/api/settings":
+                allowed = {
+                    "business_name", "brand_name", "business_address", "business_city", "business_pincode",
+                    "business_phone", "business_email", "business_gstin", "business_pan", "business_state",
+                    "gst_registered", "business_type", "industry_type", "registration_type",
+                    "enable_einvoicing", "enable_tds", "enable_tcs", "signature_data"
+                }
                 for k, v in body.items():
-                    if k in ("business_name", "brand_name", "business_address", "business_phone", "business_email", "business_gstin", "business_state"):
+                    if k in allowed:
                         conn.execute("INSERT OR REPLACE INTO settings(key, value) VALUES (?, ?)", (k, str(v)))
                 self.send_json({"ok": True})
                 return
@@ -1336,10 +1360,22 @@ class VanyaBillHandler(BaseHTTPRequestHandler):
         cgst = round(gst_total / 2.0, 2) if not is_interstate else 0.0
         sgst = round(gst_total - cgst, 2) if not is_interstate else 0.0
         grand = round(subtotal + gst_total + deliv + label_cost - discount, 2)
+        if body.get("previous_balance") is not None:
+            prev_bal = round(float(body.get("previous_balance") or 0), 2)
+        else:
+            prev_bal = round(
+                conn.execute(
+                    "SELECT COALESCE(SUM(grand_total), 0) FROM bills WHERE LOWER(customer_name) = LOWER(?) AND payment_status != 'PAID'",
+                    (cname,),
+                ).fetchone()[0],
+                2,
+            )
+        p_stat = body.get("payment_status") or "UNPAID"
+        tot_bal = round(prev_bal + (0 if p_stat == "PAID" else grand), 2)
 
         cur = conn.execute(
-            """INSERT INTO bills(bill_number, bill_type, customer_id, customer_name, customer_phone, customer_email, customer_address, customer_gstin, customer_state, bill_date, subtotal, gst_total, cgst_total, sgst_total, igst_total, delivery_cost, label_printing_cost, discount_amount, grand_total, payment_status, payment_mode, delivery_status, delivery_otp, notes, public_token, order_id, created_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', ?, ?, ?, ?, ?)""",
+            """INSERT INTO bills(bill_number, bill_type, customer_id, customer_name, customer_phone, customer_email, customer_address, customer_gstin, customer_state, bill_date, subtotal, gst_total, cgst_total, sgst_total, igst_total, delivery_cost, label_printing_cost, discount_amount, grand_total, previous_balance, total_balance, payment_status, payment_mode, delivery_status, delivery_otp, notes, public_token, order_id, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', ?, ?, ?, ?, ?)""",
             (
                 bill_num,
                 bill_type,
@@ -1360,7 +1396,9 @@ class VanyaBillHandler(BaseHTTPRequestHandler):
                 round(label_cost, 2),
                 round(discount, 2),
                 grand,
-                body.get("payment_status") or "UNPAID",
+                prev_bal,
+                tot_bal,
+                p_stat,
                 body.get("payment_mode") or "Cash",
                 otp,
                 body.get("notes") or "",
