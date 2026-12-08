@@ -1,0 +1,1409 @@
+/* VanyaBill Frontend Application */
+const state = {
+  token: localStorage.getItem("vb_token") || "",
+  user: null,
+  tab: "dashboard",
+  billFilter: "ALL",
+  products: [],
+  bills: [],
+  orders: [],
+  quotations: [],
+  customers: [],
+  clients: [],
+  mfgCosts: [],
+  ledger: [],
+  settings: {},
+  dashboard: null,
+  report: null,
+  cart: {},
+};
+
+const fmtINR = (n) => "₹" + Number(n || 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+function esc(str) {
+  return String(str ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function toast(msg, isError = false) {
+  const el = document.createElement("div");
+  el.className = "toast" + (isError ? " error" : "");
+  el.textContent = msg;
+  document.getElementById("toast-root").appendChild(el);
+  setTimeout(() => el.remove(), 3500);
+}
+
+async function api(path, opts = {}) {
+  const headers = { "Content-Type": "application/json", ...(opts.headers || {}) };
+  if (state.token) headers["Authorization"] = `Bearer ${state.token}`;
+  const res = await fetch(path, { ...opts, headers });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+  return data;
+}
+
+function openModal(title, html) {
+  document.getElementById("modal-root").innerHTML = `
+    <div class="modal-backdrop" onclick="if(event.target===this) closeModal()">
+      <div class="modal">
+        <div class="modal-header">
+          <h3>${esc(title)}</h3>
+          <button class="btn btn-sm btn-outline" onclick="closeModal()">Close</button>
+        </div>
+        ${html}
+      </div>
+    </div>`;
+}
+
+function closeModal() {
+  document.getElementById("modal-root").innerHTML = "";
+}
+
+/* ---------------- Public Viewer (No Login Required) ---------------- */
+async function renderPublicRoute() {
+  const hash = window.location.hash;
+  const app = document.getElementById("app");
+  if (hash.startsWith("#/view/bill/")) {
+    const token = hash.replace("#/view/bill/", "").trim();
+    try {
+      const { bill, business } = await api(`/api/public/bills/${encodeURIComponent(token)}`);
+      app.innerHTML = renderPrintableBillHTML(bill, business);
+    } catch (e) {
+      app.innerHTML = `<div class="doc-sheet"><h2>Bill Not Found</h2><p>${esc(e.message)}</p></div>`;
+    }
+    return true;
+  }
+  if (hash.startsWith("#/view/quote/")) {
+    const token = hash.replace("#/view/quote/", "").trim();
+    try {
+      const { quotation, business } = await api(`/api/public/quotations/${encodeURIComponent(token)}`);
+      app.innerHTML = renderPrintableQuoteHTML(quotation, business);
+    } catch (e) {
+      app.innerHTML = `<div class="doc-sheet"><h2>Quotation Not Found</h2><p>${esc(e.message)}</p></div>`;
+    }
+    return true;
+  }
+  return false;
+}
+
+function renderPrintableBillHTML(bill, biz) {
+  const rows = (bill.items || [])
+    .map(
+      (it, idx) => `
+      <tr>
+        <td>${idx + 1}</td>
+        <td><strong>${esc(it.item_name)}</strong><br><small style="color:#64748b">${esc(it.sku)} ${it.hsn_code ? "| HSN: " + esc(it.hsn_code) : ""}</small></td>
+        <td class="num">${it.qty} ${esc(it.unit)}</td>
+        <td class="num">${fmtINR(it.unit_price)}</td>
+        <td class="num">${it.gst_rate}% (${fmtINR(it.gst_amount)})</td>
+        <td class="num"><strong>${fmtINR(it.line_total)}</strong></td>
+      </tr>`
+    )
+    .join("");
+
+  return `
+    <div class="doc-sheet">
+      <div class="no-print" style="display:flex;justify-content:space-between;margin-bottom:16px;">
+        <button class="btn btn-outline" onclick="window.location.hash=''; init();">Back to App</button>
+        <button class="btn btn-primary" onclick="window.print()">Print / Save PDF</button>
+      </div>
+      <div class="doc-head">
+        <div>
+          <h2 style="margin:0;color:#c81d11;">${esc(biz.business_name || "VanyaTraders")} (${esc(biz.brand_name || "VanyaSure")})</h2>
+          <div style="font-size:12.5px;color:#475569;margin-top:4px;">
+            ${esc(biz.business_address || "")}<br>
+            Phone: ${esc(biz.business_phone || "")} | Email: ${esc(biz.business_email || "")}
+            ${biz.business_gstin ? `<br><strong>GSTIN:</strong> ${esc(biz.business_gstin)}` : ""}
+          </div>
+        </div>
+        <div style="text-align:right;">
+          <span class="badge ${bill.bill_type === "B2B" ? "badge-b2b" : "badge-b2c"}">${esc(bill.bill_type)} INVOICE</span>
+          <h3 style="margin:6px 0 2px;">${esc(bill.bill_number)}</h3>
+          <div style="font-size:12.5px;color:#475569;">Date: ${esc(bill.bill_date)}</div>
+          <div style="font-size:12.5px;margin-top:4px;">Payment: <strong>${esc(bill.payment_status)}</strong> (${esc(bill.payment_mode)})</div>
+        </div>
+      </div>
+
+      <div style="display:flex;justify-content:space-between;margin-bottom:18px;gap:20px;flex-wrap:wrap;">
+        <div>
+          <div style="font-size:11px;text-transform:uppercase;color:#64748b;font-weight:700;">Billed To</div>
+          <strong>${esc(bill.customer_name)}</strong><br>
+          ${bill.customer_address ? esc(bill.customer_address) + "<br>" : ""}
+          ${bill.customer_phone ? "Phone: " + esc(bill.customer_phone) + "<br>" : ""}
+          ${bill.customer_gstin ? `<strong>GSTIN:</strong> ${esc(bill.customer_gstin)}` : "<em>Unregistered / Non-GSTIN</em>"}
+        </div>
+        <div style="text-align:right;">
+          <div style="font-size:11px;text-transform:uppercase;color:#64748b;font-weight:700;">Delivery Status</div>
+          <strong>${esc(bill.delivery_status)}</strong><br>
+          ${bill.delivery_status === "DELIVERED"
+            ? `<small>Confirmed via ${esc(bill.delivery_confirmation_method)} on ${esc(bill.delivered_at)}</small>`
+            : `<small>Delivery OTP: <strong>${esc(bill.delivery_otp)}</strong></small>`}
+        </div>
+      </div>
+
+      <table>
+        <thead>
+          <tr><th>#</th><th>Item &amp; SKU</th><th class="num">Qty</th><th class="num">Rate</th><th class="num">GST</th><th class="num">Total</th></tr>
+        </thead>
+        <tbody>${rows}</tbody>
+      </table>
+
+      <div style="display:flex;justify-content:flex-end;margin-top:16px;">
+        <table style="width:320px;">
+          <tr><td>Subtotal</td><td class="num">${fmtINR(bill.subtotal)}</td></tr>
+          ${bill.cgst_total > 0 ? `<tr><td>CGST</td><td class="num">${fmtINR(bill.cgst_total)}</td></tr><tr><td>SGST</td><td class="num">${fmtINR(bill.sgst_total)}</td></tr>` : ""}
+          ${bill.igst_total > 0 ? `<tr><td>IGST</td><td class="num">${fmtINR(bill.igst_total)}</td></tr>` : ""}
+          ${bill.delivery_cost > 0 ? `<tr><td>Delivery Charges</td><td class="num">${fmtINR(bill.delivery_cost)}</td></tr>` : ""}
+          ${bill.label_printing_cost > 0 ? `<tr><td>One-Time Label Printing Cost</td><td class="num">${fmtINR(bill.label_printing_cost)}</td></tr>` : ""}
+          ${bill.discount_amount > 0 ? `<tr><td>Discount</td><td class="num">-${fmtINR(bill.discount_amount)}</td></tr>` : ""}
+          <tr><th>Grand Total</th><th class="num" style="font-size:16px;color:#0f172a;">${fmtINR(bill.grand_total)}</th></tr>
+        </table>
+      </div>
+
+      ${bill.notes ? `<p style="margin-top:14px;font-size:12.5px;color:#475569;"><strong>Notes:</strong> ${esc(bill.notes)}</p>` : ""}
+
+      <div class="doc-slip">
+        <strong>Delivery Boy / Paper Bill Confirmation Slip</strong> (For customers without phone/OTP)
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:10px;font-size:12.5px;">
+          <div>Bill Ref: <strong>${esc(bill.bill_number)}</strong> | Amount: <strong>${fmtINR(bill.grand_total)}</strong></div>
+          <div>Delivery Boy Name: _______________________</div>
+          <div>Receiver Signature: _______________________</div>
+          <div>Date &amp; Time Received: ___________________</div>
+        </div>
+      </div>
+    </div>`;
+}
+
+function renderPrintableQuoteHTML(q, biz) {
+  const rows = (q.items || [])
+    .map(
+      (it, idx) => `
+      <tr>
+        <td>${idx + 1}</td>
+        <td><strong>${esc(it.item_name)}</strong> ${it.sku ? `<br><small style="color:#64748b">${esc(it.sku)}</small>` : ""}</td>
+        <td class="num">${it.qty} ${esc(it.unit)}</td>
+        <td class="num">${fmtINR(it.unit_price)}</td>
+        <td class="num">${it.gst_rate}% (${fmtINR(it.gst_amount)})</td>
+        <td class="num"><strong>${fmtINR(it.line_total)}</strong></td>
+      </tr>`
+    )
+    .join("");
+
+  return `
+    <div class="doc-sheet">
+      <div class="no-print" style="display:flex;justify-content:space-between;margin-bottom:16px;">
+        <button class="btn btn-outline" onclick="window.location.hash=''; init();">Back to App</button>
+        <button class="btn btn-primary" onclick="window.print()">Print / Save PDF</button>
+      </div>
+      <div class="doc-head">
+        <div>
+          <h2 style="margin:0;color:#c81d11;">${esc(biz.business_name || "VanyaTraders")} (${esc(biz.brand_name || "VanyaSure")})</h2>
+          <div style="font-size:12.5px;color:#475569;margin-top:4px;">
+            ${esc(biz.business_address || "")}<br>
+            Phone: ${esc(biz.business_phone || "")} | Email: ${esc(biz.business_email || "")}
+          </div>
+        </div>
+        <div style="text-align:right;">
+          <span class="badge badge-sent">QUOTATION (${esc(q.quote_type)})</span>
+          <h3 style="margin:6px 0 2px;">${esc(q.quote_number)}</h3>
+          <div style="font-size:12.5px;color:#475569;">Date: ${esc(q.quote_date)} ${q.valid_until ? "| Valid Until: " + esc(q.valid_until) : ""}</div>
+        </div>
+      </div>
+      <div style="margin-bottom:16px;">
+        <div style="font-size:11px;text-transform:uppercase;color:#64748b;font-weight:700;">Prepared For</div>
+        <strong>${esc(q.customer_company || q.customer_name)}</strong><br>
+        ${q.customer_phone ? "Phone: " + esc(q.customer_phone) + "<br>" : ""}
+        ${q.customer_address ? esc(q.customer_address) + "<br>" : ""}
+        ${q.customer_gstin ? "GSTIN: " + esc(q.customer_gstin) : ""}
+      </div>
+      <table>
+        <thead><tr><th>#</th><th>Item</th><th class="num">Qty</th><th class="num">Rate</th><th class="num">GST</th><th class="num">Total</th></tr></thead>
+        <tbody>${rows}</tbody>
+      </table>
+      <div style="display:flex;justify-content:flex-end;margin-top:16px;">
+        <table style="width:320px;">
+          <tr><td>Subtotal</td><td class="num">${fmtINR(q.subtotal)}</td></tr>
+          <tr><td>GST</td><td class="num">${fmtINR(q.gst_total)}</td></tr>
+          ${q.delivery_cost > 0 ? `<tr><td>Delivery Charges</td><td class="num">${fmtINR(q.delivery_cost)}</td></tr>` : ""}
+          ${q.label_printing_cost > 0 ? `<tr><td>One-Time Label Printing Cost</td><td class="num">${fmtINR(q.label_printing_cost)}</td></tr>` : ""}
+          <tr><th>Estimated Total</th><th class="num" style="font-size:16px;">${fmtINR(q.grand_total)}</th></tr>
+        </table>
+      </div>
+      ${q.notes ? `<p style="margin-top:14px;font-size:12.5px;color:#475569;"><strong>Terms &amp; Notes:</strong> ${esc(q.notes)}</p>` : ""}
+    </div>`;
+}
+
+/* ---------------- Auth ---------------- */
+function renderLogin() {
+  document.getElementById("app").innerHTML = `
+    <div class="auth-wrap">
+      <div class="auth-card">
+        <span class="brand-badge">VanyaBill Local</span>
+        <h1>Sign in to VanyaBill</h1>
+        <p class="sub">Local-first B2B &amp; B2C billing, live inventory reservation, quotations &amp; client portal.</p>
+        <form onsubmit="handleLogin(event)">
+          <div class="field">
+            <label>Username</label>
+            <input id="login-user" required placeholder="Enter username" />
+          </div>
+          <div class="field">
+            <label>Password</label>
+            <input id="login-pass" type="password" required placeholder="Enter password" />
+          </div>
+          <button class="btn btn-primary" style="width:100%;justify-content:center;margin-top:6px;" type="submit">Sign In</button>
+        </form>
+        <div class="demo-box">
+          <strong>Quick Demo Accounts:</strong>
+          <div class="demo-row">
+            <span>Admin: <code>admin</code> / <code>admin123</code></span>
+            <button class="btn btn-sm btn-outline" onclick="fillLogin('admin','admin123')">Fill Admin</button>
+          </div>
+          <div class="demo-row">
+            <span>Client Portal: <code>client1</code> / <code>client123</code></span>
+            <button class="btn btn-sm btn-outline" onclick="fillLogin('client1','client123')">Fill Client</button>
+          </div>
+        </div>
+      </div>
+    </div>`;
+}
+
+function fillLogin(u, p) {
+  document.getElementById("login-user").value = u;
+  document.getElementById("login-pass").value = p;
+}
+
+async function handleLogin(e) {
+  e.preventDefault();
+  try {
+    const res = await api("/api/auth/login", {
+      method: "POST",
+      body: JSON.stringify({
+        username: document.getElementById("login-user").value,
+        password: document.getElementById("login-pass").value,
+      }),
+    });
+    state.token = res.token;
+    state.user = res.user;
+    localStorage.setItem("vb_token", res.token);
+    state.tab = res.user.role === "client" ? "client_catalog" : "dashboard";
+    await loadAll();
+    renderApp();
+  } catch (err) {
+    toast(err.message, true);
+  }
+}
+
+async function logout() {
+  try { await api("/api/auth/logout", { method: "POST" }); } catch (_) {}
+  state.token = "";
+  state.user = null;
+  localStorage.removeItem("vb_token");
+  renderLogin();
+}
+
+/* ---------------- Data Loading ---------------- */
+async function loadAll() {
+  if (!state.user) return;
+  const p = await api("/api/products");
+  state.products = p.products;
+  const o = await api("/api/orders");
+  state.orders = o.orders;
+  if (state.user.role === "admin") {
+    const [d, b, q, c, cl, mc, st] = await Promise.all([
+      api("/api/dashboard"),
+      api("/api/bills"),
+      api("/api/quotations"),
+      api("/api/customers"),
+      api("/api/clients"),
+      api("/api/manufacturer-costs"),
+      api("/api/settings"),
+    ]);
+    state.dashboard = d;
+    state.bills = b.bills;
+    state.quotations = q.quotations;
+    state.customers = c.customers;
+    state.clients = cl.clients;
+    state.mfgCosts = mc.costs;
+    state.settings = st.settings;
+  }
+}
+
+async function switchTab(tab) {
+  state.tab = tab;
+  if (tab === "inventory") {
+    const l = await api("/api/stock-ledger");
+    state.ledger = l.ledger;
+  }
+  if (tab === "reports" && !state.report) {
+    await fetchReport("monthly");
+  }
+  renderApp();
+}
+
+/* ---------------- Main Shell ---------------- */
+let showCreateMenu = false;
+function toggleCreateMenu() {
+  showCreateMenu = !showCreateMenu;
+  const el = document.getElementById("create-dd");
+  if (el) el.style.display = showCreateMenu ? "block" : "none";
+}
+
+function renderApp() {
+  const isAdmin = state.user.role === "admin";
+  const pendingCount = state.orders.filter((o) => o.status === "PENDING").length;
+  const bizName = state.settings.business_name || "Vanya Traders";
+  const bizPhone = state.settings.business_phone || "+91 7011588082";
+  const initials = bizName.split(/\s+/).map((w) => w[0] || "").join("").slice(0, 2).toUpperCase() || "VT";
+
+  let navHTML = "";
+  if (isAdmin) {
+    const sections = [
+      {
+        title: "GENERAL",
+        items: [
+          ["dashboard", "Dashboard", 0],
+          ["customers", "Parties & Logins", 0],
+          ["inventory", "Items & Stock", 0],
+          ["bills", "Sales (B2B & B2C)", 0],
+          ["quotations", "Quotations", 0],
+          ["reports", "Reports", 0],
+        ],
+      },
+      {
+        title: "ENHANCED TOOLS",
+        items: [
+          ["orders", "Client Orders", pendingCount],
+          ["mfg_costs", "Label Printing Costs", 0],
+        ],
+      },
+    ];
+    navHTML = sections
+      .map(
+        (sec) =>
+          `<div class="nav-section">${sec.title}</div>` +
+          sec.items
+            .map(
+              ([id, label, badge]) =>
+                `<button class="nav-btn ${state.tab === id ? "active" : ""}" onclick="switchTab('${id}')"><span>${esc(label)}</span>${badge > 0 ? `<span class="nav-pill">${badge}</span>` : ""}</button>`
+            )
+            .join("")
+      )
+      .join("") +
+      `<div class="nav-section">SYSTEM</div>
+       <button class="nav-btn ${state.tab === "settings" ? "active" : ""}" onclick="switchTab('settings')"><span>Settings</span></button>`;
+  } else {
+    navHTML = [
+      ["client_catalog", "Catalog & Place Order"],
+      ["client_orders", "My Orders & OTP"],
+    ]
+      .map(([id, label]) => `<button class="nav-btn ${state.tab === id ? "active" : ""}" onclick="switchTab('${id}')">${esc(label)}</button>`)
+      .join("");
+  }
+
+  let bodyHTML = "";
+  if (isAdmin) {
+    if (state.tab === "dashboard") bodyHTML = renderDashboard();
+    else if (state.tab === "bills") bodyHTML = renderBills();
+    else if (state.tab === "inventory") bodyHTML = renderInventory();
+    else if (state.tab === "orders") bodyHTML = renderAdminOrders();
+    else if (state.tab === "quotations") bodyHTML = renderQuotations();
+    else if (state.tab === "mfg_costs") bodyHTML = renderMfgCosts();
+    else if (state.tab === "reports") bodyHTML = renderReports();
+    else if (state.tab === "customers") bodyHTML = renderCustomers();
+    else if (state.tab === "settings") bodyHTML = renderSettings();
+  } else {
+    if (state.tab === "client_catalog") bodyHTML = renderClientCatalog();
+    else bodyHTML = renderClientOrders();
+  }
+
+  document.getElementById("app").innerHTML = `
+    <div class="layout">
+      <aside class="sidebar">
+        <div class="sidebar-brand">
+          <div class="brand-avatar">${esc(initials)}</div>
+          <div>
+            <div class="title">${esc(bizName)}</div>
+            <div class="role-tag">${esc(isAdmin ? bizPhone : state.user.full_name)}</div>
+          </div>
+        </div>
+        ${isAdmin ? `
+          <div class="create-invoice-wrap">
+            <button class="create-invoice-btn" onclick="toggleCreateMenu()">
+              <span>+ Create Sales Invoice</span>
+              <span>▾</span>
+            </button>
+            <div id="create-dd" class="create-dropdown" style="display:none;">
+              <button onclick="showCreateMenu=false;openCreateBillModal('B2B')">+ New B2B Invoice (GST / Tax)</button>
+              <button onclick="showCreateMenu=false;openCreateBillModal('B2C')">+ New B2C Invoice (Retail)</button>
+              <button onclick="showCreateMenu=false;openCreateQuoteModal()">+ New Custom Quotation</button>
+            </div>
+          </div>` : ""}
+        ${navHTML}
+        <div class="sidebar-footer">
+          <button class="nav-btn" onclick="logout()">Sign Out</button>
+          <div style="font-size:10.5px;color:#64748b;padding:6px 10px 0;">Local SQLite • 100% Private</div>
+        </div>
+      </aside>
+      <main class="main">${bodyHTML}</main>
+    </div>`;
+}
+
+/* ---------------- Admin Views ---------------- */
+async function refreshDashboard() {
+  await loadAll();
+  renderApp();
+  toast("Dashboard refreshed");
+}
+
+function renderDashboard() {
+  const d = state.dashboard || {};
+  const txns = d.latest_transactions || [];
+  const txnRows = txns
+    .map(
+      (t) => `
+      <tr style="cursor:pointer;" onclick="window.location.hash='#/view/bill/${esc(t.public_token)}'">
+        <td>${esc(t.bill_date)}</td>
+        <td><span class="badge ${t.bill_type === "B2B" ? "badge-b2b" : "badge-b2c"}">${esc(t.bill_type)} Invoice</span></td>
+        <td><strong>${esc(t.bill_number)}</strong></td>
+        <td>${esc(t.customer_name)}</td>
+        <td class="num"><strong>${fmtINR(t.grand_total)}</strong></td>
+      </tr>`
+    )
+    .join("");
+
+  const lowItems = d.low_stock_items || [];
+  const lowHTML = lowItems.length
+    ? lowItems.map((p) => `<div style="display:flex;justify-content:space-between;padding:6px 0;border-bottom:1px solid #f1f5f9;font-size:12.5px;"><span><strong>${esc(p.sku)}</strong> — ${esc(p.name)}</span><span class="badge badge-low">${p.available_qty} left</span></div>`).join("")
+    : `<p style="color:#64748b;font-size:12.5px;margin:0;">All SKUs are well stocked.</p>`;
+
+  return `
+    <div class="topbar">
+      <h2>Dashboard</h2>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;">
+        <button class="btn btn-sm btn-outline" onclick="switchTab('orders')">Client Orders (${d.pending_orders || 0})</button>
+        <button class="btn btn-sm btn-primary" onclick="openCreateBillModal('B2B')">+ B2B Bill</button>
+        <button class="btn btn-sm btn-accent" onclick="openCreateBillModal('B2C')">+ B2C Bill</button>
+      </div>
+    </div>
+
+    <div class="promo-grid">
+      <div class="promo-card">
+        <div>
+          <h4>Live Inventory &amp; On-the-Fly Stock</h4>
+          <p>Track physical vs. reserved stock. Replenish SKUs even mid-invoice.</p>
+          <button class="promo-link orange" onclick="switchTab('inventory')">Manage Inventory Now →</button>
+        </div>
+        <div class="promo-icon" style="background:#fff7ed;color:#ea580c;">📦</div>
+      </div>
+      <div class="promo-card">
+        <div>
+          <h4>Client Portal &amp; Instant Reservation</h4>
+          <p>Clients order directly; stock reserves immediately until you accept.</p>
+          <button class="promo-link blue" onclick="switchTab('orders')">Review Client Orders (${d.pending_orders || 0}) →</button>
+        </div>
+        <div class="promo-icon" style="background:#eff6ff;color:#2563eb;">🛒</div>
+      </div>
+    </div>
+
+    <div class="section-bar">
+      <h3>Business Overview</h3>
+      <div class="last-updated">
+        <span>Last updated: ${esc(d.last_updated || "Just now")}</span>
+        <button class="btn btn-sm btn-outline" onclick="refreshDashboard()">↻ Refresh</button>
+      </div>
+    </div>
+
+    <div class="overview-grid">
+      <div class="ov-card ov-collect" onclick="state.billFilter='ALL';switchTab('bills')">
+        <div class="ov-label">↓ To Collect (Unpaid Bills)</div>
+        <div class="ov-value">${fmtINR(d.to_collect)}</div>
+        <div class="ov-sub">B2B: ${fmtINR(d.b2b_revenue)} • B2C: ${fmtINR(d.b2c_revenue)}</div>
+      </div>
+      <div class="ov-card ov-pay" onclick="switchTab('mfg_costs')">
+        <div class="ov-label">↑ To Pay (Unbilled Label Costs)</div>
+        <div class="ov-value">${fmtINR(d.to_pay)}</div>
+        <div class="ov-sub">Manufacturer label printing invoices</div>
+      </div>
+      <div class="ov-card ov-bank" onclick="switchTab('reports')">
+        <div class="ov-label">🏛 Total Collected (Paid)</div>
+        <div class="ov-value">${fmtINR(d.total_collected)}</div>
+        <div class="ov-sub">${d.total_bills || 0} total bills issued</div>
+      </div>
+    </div>
+
+    <div class="dash-split">
+      <div class="card" style="margin-bottom:0;">
+        <div class="card-header">
+          <h3>Latest Transactions</h3>
+          <button class="btn btn-sm btn-outline" onclick="switchTab('bills')">See All Transactions →</button>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Date</th><th>Type</th><th>Txn No</th><th>Party Name</th><th class="num">Amount</th></tr></thead>
+            <tbody>${txnRows || `<tr><td colspan="5" style="color:#64748b;">No bills created yet. Use "+ Create Sales Invoice" to start.</td></tr>`}</tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card" style="margin-bottom:0;">
+        <div class="card-header"><h3>Quick Create &amp; Alerts</h3></div>
+        <div class="quick-box">
+          <div style="font-weight:700;margin-bottom:6px;">Create Bill or Custom Quote</div>
+          <div style="font-size:12px;color:#64748b;margin-bottom:12px;">Generate shareable public links &amp; OTP/paper delivery slips</div>
+          <div style="display:flex;gap:6px;justify-content:center;flex-wrap:wrap;">
+            <button class="btn btn-sm btn-primary" onclick="openCreateBillModal('B2B')">+ B2B Bill</button>
+            <button class="btn btn-sm btn-accent" onclick="openCreateBillModal('B2C')">+ B2C Bill</button>
+            <button class="btn btn-sm btn-outline" onclick="openCreateQuoteModal()">+ Quote</button>
+          </div>
+        </div>
+        <div style="margin-top:14px;">
+          <div style="font-size:12.5px;font-weight:700;margin-bottom:6px;">Low Stock Alerts</div>
+          ${lowHTML}
+        </div>
+      </div>
+    </div>
+
+    <div class="card" style="margin-top:16px;">
+      <div class="card-header">
+        <h3>Sales Report Snapshot</h3>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;">
+          <button class="btn btn-sm btn-outline" onclick="fetchReport('weekly').then(()=>switchTab('reports'))">Weekly</button>
+          <button class="btn btn-sm btn-outline" onclick="fetchReport('monthly').then(()=>switchTab('reports'))">Monthly</button>
+          <button class="btn btn-sm btn-outline" onclick="fetchReport('quarterly').then(()=>switchTab('reports'))">Quarterly</button>
+          <button class="btn btn-sm btn-outline" onclick="fetchReport('yearly').then(()=>switchTab('reports'))">Yearly</button>
+        </div>
+      </div>
+      <div style="display:flex;gap:24px;flex-wrap:wrap;font-size:13px;">
+        <div>B2B Sales: <strong>${fmtINR(d.b2b_revenue)}</strong></div>
+        <div>B2C Sales: <strong>${fmtINR(d.b2c_revenue)}</strong></div>
+        <div>Total Sales: <strong>${fmtINR((d.b2b_revenue || 0) + (d.b2c_revenue || 0))}</strong></div>
+      </div>
+    </div>`;
+}
+
+function renderBills() {
+  const filtered = state.billFilter === "ALL" ? state.bills : state.bills.filter((b) => b.bill_type === state.billFilter);
+  const rows = filtered
+    .map(
+      (b) => `
+      <tr>
+        <td><strong>${esc(b.bill_number)}</strong><br><small style="color:#64748b">${esc(b.bill_date)}</small></td>
+        <td><span class="badge ${b.bill_type === "B2B" ? "badge-b2b" : "badge-b2c"}">${esc(b.bill_type)}</span></td>
+        <td>${esc(b.customer_name)}<br><small style="color:#64748b">${b.customer_gstin ? "GSTIN: " + esc(b.customer_gstin) : "Non-GSTIN"}</small></td>
+        <td class="num"><strong>${fmtINR(b.grand_total)}</strong></td>
+        <td><span class="badge ${b.payment_status === "PAID" ? "badge-paid" : "badge-unpaid"}">${esc(b.payment_status)}</span></td>
+        <td>
+          <span class="badge ${b.delivery_status === "DELIVERED" ? "badge-delivered" : "badge-pending"}">${esc(b.delivery_status)}</span>
+          ${b.delivery_status !== "DELIVERED" ? `<br><small>OTP: <code>${esc(b.delivery_otp)}</code></small>` : `<br><small>${esc(b.delivery_confirmation_method)}</small>`}
+        </td>
+        <td>
+          <div style="display:flex;gap:4px;flex-wrap:wrap;">
+            <button class="btn btn-sm btn-outline" onclick="window.location.hash='#/view/bill/${esc(b.public_token)}'">View/Print</button>
+            <button class="btn btn-sm btn-outline" onclick="copyLink('bill','${esc(b.public_token)}')">Copy Link</button>
+            ${b.delivery_status !== "DELIVERED" ? `<button class="btn btn-sm btn-success" onclick="openDeliveryModal(${b.id}, '${esc(b.bill_number)}')">Confirm Delivery</button>` : ""}
+            ${b.payment_status !== "PAID" ? `<button class="btn btn-sm btn-accent" onclick="markBillPaid(${b.id})">Mark Paid</button>` : ""}
+          </div>
+        </td>
+      </tr>`
+    )
+    .join("");
+
+  return `
+    <div class="topbar">
+      <h2>B2B &amp; B2C Bills</h2>
+      <div style="display:flex;gap:8px;">
+        <button class="btn btn-primary" onclick="openCreateBillModal('B2B')">+ New B2B Bill</button>
+        <button class="btn btn-accent" onclick="openCreateBillModal('B2C')">+ New B2C Bill</button>
+      </div>
+    </div>
+    <div class="tabs">
+      <button class="tab-btn ${state.billFilter === "ALL" ? "active" : ""}" onclick="state.billFilter='ALL';renderApp()">All Bills (${state.bills.length})</button>
+      <button class="tab-btn ${state.billFilter === "B2B" ? "active" : ""}" onclick="state.billFilter='B2B';renderApp()">B2B Only (${state.bills.filter((b) => b.bill_type === "B2B").length})</button>
+      <button class="tab-btn ${state.billFilter === "B2C" ? "active" : ""}" onclick="state.billFilter='B2C';renderApp()">B2C Only (${state.bills.filter((b) => b.bill_type === "B2C").length})</button>
+    </div>
+    <div class="card">
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Bill # / Date</th><th>Type</th><th>Customer</th><th class="num">Total</th><th>Payment</th><th>Delivery</th><th>Actions</th></tr></thead>
+          <tbody>${rows || `<tr><td colspan="7" style="color:#64748b;">No bills created yet.</td></tr>`}</tbody>
+        </table>
+      </div>
+    </div>`;
+}
+
+function copyLink(type, token) {
+  const url = `${window.location.origin}/#/view/${type}/${token}`;
+  navigator.clipboard?.writeText(url).then(() => toast("Public link copied to clipboard!")).catch(() => prompt("Copy public link:", url));
+}
+
+async function markBillPaid(id) {
+  await api(`/api/bills/${id}/payment`, { method: "PUT", body: JSON.stringify({ payment_status: "PAID", payment_mode: "UPI/Bank" }) });
+  toast("Bill marked as PAID");
+  await loadAll();
+  renderApp();
+}
+
+function openDeliveryModal(billId, billNumber) {
+  openModal(
+    `Confirm Delivery — ${billNumber}`,
+    `<div class="tabs">
+       <button class="tab-btn active" id="dm-otp-tab" onclick="document.getElementById('dm-otp').style.display='block';document.getElementById('dm-paper').style.display='none';">Customer OTP</button>
+       <button class="tab-btn" id="dm-paper-tab" onclick="document.getElementById('dm-otp').style.display='none';document.getElementById('dm-paper').style.display='block';">Paper Bill (No Phone)</button>
+     </div>
+     <form id="dm-otp" onsubmit="submitDelivery(event, ${billId}, 'OTP')">
+       <div class="field"><label>Enter 6-Digit Delivery OTP from Customer</label><input id="deliv-otp" required placeholder="e.g. 123456" /></div>
+       <button class="btn btn-success" type="submit">Verify OTP &amp; Mark Delivered</button>
+     </form>
+     <form id="dm-paper" style="display:none;" onsubmit="submitDelivery(event, ${billId}, 'PAPER_BILL')">
+       <div class="field"><label>Delivery Boy Name</label><input id="deliv-boy" required placeholder="Name of delivery person" /></div>
+       <div class="field"><label>Paper Bill / Slip Reference #</label><input id="deliv-ref" placeholder="Signed slip or book ref #" /></div>
+       <button class="btn btn-success" type="submit">Confirm Paper Bill Delivery</button>
+     </form>`
+  );
+}
+
+async function submitDelivery(e, billId, method) {
+  e.preventDefault();
+  try {
+    const payload = method === "OTP"
+      ? { method: "OTP", otp: document.getElementById("deliv-otp").value }
+      : { method: "PAPER_BILL", delivery_boy_name: document.getElementById("deliv-boy").value, paper_bill_ref: document.getElementById("deliv-ref").value };
+    await api(`/api/bills/${billId}/confirm-delivery`, { method: "POST", body: JSON.stringify(payload) });
+    closeModal();
+    toast("Delivery confirmed!");
+    await loadAll();
+    renderApp();
+  } catch (err) {
+    toast(err.message, true);
+  }
+}
+
+/* ---------------- Create Bill Modal (with On-the-Fly Stock Add) ---------------- */
+let draftBillItems = [];
+
+function openCreateBillModal(billType) {
+  draftBillItems = [{ product_id: state.products[0]?.id || "", qty: 1 }];
+  renderCreateBillModal(billType);
+}
+
+function renderCreateBillModal(billType) {
+  const prodOpts = (selectedId) =>
+    state.products
+      .map((p) => {
+        const price = billType === "B2B" ? p.b2b_price : p.b2c_price;
+        return `<option value="${p.id}" ${String(p.id) === String(selectedId) ? "selected" : ""}>${esc(p.sku)} — ${esc(p.name)} (Avail: ${p.available_qty}, ₹${price})</option>`;
+      })
+      .join("");
+
+  const custOpts = state.customers
+    .filter((c) => c.customer_type === billType)
+    .map((c) => `<option value="${c.id}">${esc(c.company_name || c.name)} ${c.gstin ? "(" + esc(c.gstin) + ")" : ""}</option>`)
+    .join("");
+
+  const itemRows = draftBillItems
+    .map(
+      (it, idx) => `
+      <div style="display:grid;grid-template-columns:2fr 80px auto auto;gap:8px;align-items:center;margin-bottom:8px;">
+        <select onchange="draftBillItems[${idx}].product_id=this.value">${prodOpts(it.product_id)}</select>
+        <input type="number" min="1" value="${it.qty}" onchange="draftBillItems[${idx}].qty=parseInt(this.value||1)" />
+        <button type="button" class="btn btn-sm btn-outline" title="Add stock on the fly if out of stock" onclick="quickAddStockOnFly(${idx})">+ Stock</button>
+        <button type="button" class="btn btn-sm btn-danger" onclick="draftBillItems.splice(${idx},1);renderCreateBillModal('${billType}')">×</button>
+      </div>`
+    )
+    .join("");
+
+  openModal(
+    `Create ${billType} Invoice`,
+    `<form onsubmit="submitBill(event, '${billType}')">
+       <div class="form-grid">
+         <div class="field">
+           <label>Saved ${billType} Customer (Optional)</label>
+           <select onchange="fillCustomerForBill(this.value)"><option value="">-- Walk-in / Custom --</option>${custOpts}</select>
+         </div>
+         <div class="field"><label>Customer / Business Name *</label><input id="b-cname" required /></div>
+         <div class="field"><label>Phone</label><input id="b-cphone" /></div>
+         <div class="field"><label>GSTIN (Leave blank if none)</label><input id="b-cgstin" placeholder="Optional" /></div>
+         <div class="field"><label>State</label><input id="b-cstate" value="Haryana" /></div>
+         <div class="field"><label>Address</label><input id="b-caddr" /></div>
+       </div>
+       <div style="display:flex;justify-content:space-between;align-items:center;margin:12px 0 8px;">
+         <strong>Line Items</strong>
+         <div style="display:flex;gap:6px;">
+           <button type="button" class="btn btn-sm btn-outline" onclick="openAddSkuModal(true, '${billType}')">+ New SKU on the Fly</button>
+           <button type="button" class="btn btn-sm btn-outline" onclick="draftBillItems.push({product_id:state.products[0]?.id||'',qty:1});renderCreateBillModal('${billType}')">+ Add Row</button>
+         </div>
+       </div>
+       ${itemRows}
+       <div class="form-grid" style="margin-top:12px;">
+         <div class="field"><label>Delivery Cost (₹)</label><input id="b-deliv" type="number" step="0.01" value="0" /></div>
+         <div class="field"><label>One-Time Label Printing Cost (₹)</label><input id="b-label" type="number" step="0.01" value="0" /></div>
+         <div class="field"><label>Discount (₹)</label><input id="b-disc" type="number" step="0.01" value="0" /></div>
+         <div class="field"><label>Payment Status</label><select id="b-pstat"><option value="UNPAID">UNPAID</option><option value="PAID">PAID</option><option value="PARTIAL">PARTIAL</option></select></div>
+       </div>
+       <div class="field"><label>Notes</label><input id="b-notes" placeholder="Optional invoice notes" /></div>
+       <button class="btn btn-primary" type="submit">Generate ${billType} Bill &amp; Update Stock</button>
+     </form>`
+  );
+}
+
+function fillCustomerForBill(cid) {
+  const c = state.customers.find((x) => String(x.id) === String(cid));
+  if (!c) return;
+  document.getElementById("b-cname").value = c.company_name || c.name;
+  document.getElementById("b-cphone").value = c.phone || "";
+  document.getElementById("b-cgstin").value = c.gstin || "";
+  document.getElementById("b-cstate").value = c.state || "Haryana";
+  document.getElementById("b-caddr").value = c.address || "";
+}
+
+async function quickAddStockOnFly(rowIdx) {
+  const pid = draftBillItems[rowIdx]?.product_id;
+  if (!pid) return;
+  const prod = state.products.find((p) => String(p.id) === String(pid));
+  const qtyStr = prompt(`Add stock on the fly for ${prod?.name || "item"} (Current available: ${prod?.available_qty ?? 0}):`, "50");
+  if (!qtyStr) return;
+  const delta = parseInt(qtyStr);
+  if (!delta) return;
+  try {
+    await api(`/api/products/${pid}/stock`, { method: "POST", body: JSON.stringify({ qty_delta: delta, note: "Added on the fly during invoicing" }) });
+    toast(`Added ${delta} units to ${prod.sku}`);
+    const p = await api("/api/products");
+    state.products = p.products;
+    // Refresh dropdowns in modal
+    const selects = document.querySelectorAll(".modal select[onchange*='product_id']");
+    selects.forEach((sel, i) => {
+      const cur = draftBillItems[i]?.product_id;
+      sel.innerHTML = state.products
+        .map((pr) => `<option value="${pr.id}" ${String(pr.id) === String(cur) ? "selected" : ""}>${esc(pr.sku)} — ${esc(pr.name)} (Avail: ${pr.available_qty})</option>`)
+        .join("");
+    });
+  } catch (err) {
+    toast(err.message, true);
+  }
+}
+
+async function submitBill(e, billType) {
+  e.preventDefault();
+  try {
+    const items = draftBillItems.map((it) => {
+      const p = state.products.find((x) => String(x.id) === String(it.product_id));
+      const price = billType === "B2B" ? p.b2b_price : p.b2c_price;
+      return {
+        product_id: p.id,
+        sku: p.sku,
+        item_name: p.name,
+        hsn_code: p.hsn_code,
+        unit: p.unit,
+        qty: it.qty,
+        unit_price: price,
+        gst_rate: p.gst_rate,
+      };
+    });
+    const res = await api("/api/bills", {
+      method: "POST",
+      body: JSON.stringify({
+        bill_type: billType,
+        customer_name: document.getElementById("b-cname").value,
+        customer_phone: document.getElementById("b-cphone").value,
+        customer_gstin: document.getElementById("b-cgstin").value,
+        customer_state: document.getElementById("b-cstate").value,
+        customer_address: document.getElementById("b-caddr").value,
+        delivery_cost: parseFloat(document.getElementById("b-deliv").value || 0),
+        label_printing_cost: parseFloat(document.getElementById("b-label").value || 0),
+        discount_amount: parseFloat(document.getElementById("b-disc").value || 0),
+        payment_status: document.getElementById("b-pstat").value,
+        notes: document.getElementById("b-notes").value,
+        items,
+      }),
+    });
+    closeModal();
+    toast(`Bill ${res.bill_number} created! Stock updated.`);
+    await loadAll();
+    renderApp();
+  } catch (err) {
+    toast(err.message, true);
+  }
+}
+
+/* ---------------- Inventory ---------------- */
+function renderInventory() {
+  const rows = state.products
+    .map(
+      (p) => `
+      <tr>
+        <td><strong>${esc(p.sku)}</strong></td>
+        <td>${esc(p.name)}<br><small style="color:#64748b">HSN: ${esc(p.hsn_code)} | ${esc(p.unit)}</small></td>
+        <td class="num">${fmtINR(p.b2b_price)}</td>
+        <td class="num">${fmtINR(p.b2c_price)}</td>
+        <td class="num">${p.gst_rate}%</td>
+        <td class="num">${p.stock_qty}</td>
+        <td class="num">${p.reserved_qty}</td>
+        <td class="num"><span class="badge ${p.available_qty <= p.low_stock_threshold ? "badge-low" : "badge-paid"}">${p.available_qty}</span></td>
+        <td><button class="btn btn-sm btn-outline" onclick="adjustStockPrompt(${p.id}, '${esc(p.sku)}')">+ / - Stock</button></td>
+      </tr>`
+    )
+    .join("");
+
+  const ledgerRows = (state.ledger || [])
+    .slice(0, 25)
+    .map(
+      (l) => `<tr><td><small>${esc(l.created_at)}</small></td><td>${esc(l.sku)}</td><td><span class="badge badge-b2b">${esc(l.change_type)}</span></td><td class="num">${l.qty_delta}</td><td class="num">${l.reserved_delta}</td><td class="num">${l.balance_after}</td><td><small>${esc(l.note)}</small></td></tr>`
+    )
+    .join("");
+
+  return `
+    <div class="topbar">
+      <h2>Inventory &amp; Stock</h2>
+      <button class="btn btn-primary" onclick="openAddSkuModal(false)">+ Add New SKU</button>
+    </div>
+    <div class="card">
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>SKU</th><th>Product</th><th class="num">B2B ₹</th><th class="num">B2C ₹</th><th class="num">GST</th><th class="num">Physical</th><th class="num">Reserved</th><th class="num">Available</th><th>Action</th></tr></thead>
+          <tbody>${rows}</tbody>
+        </table>
+      </div>
+    </div>
+    <div class="card">
+      <div class="card-header"><h3>Recent Stock Ledger (Audit Trail)</h3></div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Time</th><th>SKU</th><th>Type</th><th class="num">Stock Δ</th><th class="num">Reserved Δ</th><th class="num">Physical After</th><th>Note</th></tr></thead>
+          <tbody>${ledgerRows}</tbody>
+        </table>
+      </div>
+    </div>`;
+}
+
+async function adjustStockPrompt(pid, sku) {
+  const val = prompt(`Add or subtract stock for ${sku} (e.g. 50 or -10):`, "50");
+  if (!val) return;
+  try {
+    await api(`/api/products/${pid}/stock`, { method: "POST", body: JSON.stringify({ qty_delta: parseInt(val), note: "Manual inventory update" }) });
+    toast("Stock updated!");
+    await loadAll();
+    const l = await api("/api/stock-ledger");
+    state.ledger = l.ledger;
+    renderApp();
+  } catch (err) {
+    toast(err.message, true);
+  }
+}
+
+function openAddSkuModal(returnToBill = false, billType = "B2B") {
+  openModal(
+    "Add New Product / SKU",
+    `<form onsubmit="submitNewSku(event, ${returnToBill}, '${billType}')">
+       <div class="form-grid">
+         <div class="field"><label>SKU *</label><input id="p-sku" required placeholder="e.g. VS-2L-12" /></div>
+         <div class="field"><label>Product Name *</label><input id="p-name" required /></div>
+         <div class="field"><label>Unit</label><input id="p-unit" value="Carton" /></div>
+         <div class="field"><label>HSN Code</label><input id="p-hsn" value="22011010" /></div>
+         <div class="field"><label>B2B Price (₹)</label><input id="p-b2b" type="number" step="0.01" required /></div>
+         <div class="field"><label>B2C Price (₹)</label><input id="p-b2c" type="number" step="0.01" required /></div>
+         <div class="field"><label>GST %</label><input id="p-gst" type="number" step="0.01" value="18" /></div>
+         <div class="field"><label>Delivery Cost / Unit (₹)</label><input id="p-deliv" type="number" step="0.01" value="0" /></div>
+         <div class="field"><label>Opening Stock Qty</label><input id="p-qty" type="number" value="0" /></div>
+       </div>
+       <button class="btn btn-primary" type="submit">Save SKU</button>
+     </form>`
+  );
+}
+
+async function submitNewSku(e, returnToBill, billType) {
+  e.preventDefault();
+  try {
+    const res = await api("/api/products", {
+      method: "POST",
+      body: JSON.stringify({
+        sku: document.getElementById("p-sku").value,
+        name: document.getElementById("p-name").value,
+        unit: document.getElementById("p-unit").value,
+        hsn_code: document.getElementById("p-hsn").value,
+        b2b_price: parseFloat(document.getElementById("p-b2b").value),
+        b2c_price: parseFloat(document.getElementById("p-b2c").value),
+        gst_rate: parseFloat(document.getElementById("p-gst").value),
+        delivery_cost: parseFloat(document.getElementById("p-deliv").value),
+        stock_qty: parseInt(document.getElementById("p-qty").value || 0),
+      }),
+    });
+    toast("New SKU added!");
+    await loadAll();
+    if (returnToBill) {
+      draftBillItems.push({ product_id: res.id, qty: 1 });
+      renderCreateBillModal(billType);
+    } else {
+      closeModal();
+      renderApp();
+    }
+  } catch (err) {
+    toast(err.message, true);
+  }
+}
+
+/* ---------------- Admin Orders ---------------- */
+function renderAdminOrders() {
+  const rows = state.orders
+    .map((o) => {
+      const itemsStr = (o.items || []).map((i) => `${esc(i.sku)} × ${i.qty}`).join(", ");
+      return `
+        <tr>
+          <td><strong>${esc(o.order_number)}</strong><br><small>${esc(o.created_at)}</small></td>
+          <td>${esc(o.client_company || o.client_name)}<br><small>${esc(o.client_phone)}</small></td>
+          <td>${itemsStr}</td>
+          <td class="num"><strong>${fmtINR(o.grand_total)}</strong></td>
+          <td><span class="badge ${o.status === "ACCEPTED" ? "badge-accepted" : o.status === "PENDING" ? "badge-pending" : "badge-rejected"}">${esc(o.status)}</span></td>
+          <td>
+            ${o.status === "PENDING"
+              ? `<button class="btn btn-sm btn-success" onclick="acceptOrder(${o.id})">Accept &amp; Bill</button>
+                 <button class="btn btn-sm btn-danger" onclick="rejectOrder(${o.id})">Reject</button>`
+              : o.bill_public_token
+                ? `<button class="btn btn-sm btn-outline" onclick="window.location.hash='#/view/bill/${esc(o.bill_public_token)}'">View ${esc(o.bill_number)}</button>`
+                : "-"}
+          </td>
+        </tr>`;
+    })
+    .join("");
+  return `
+    <div class="topbar"><h2>Client Orders (Reserved Stock Queue)</h2></div>
+    <div class="card">
+      <p style="font-size:13px;color:#475569;margin-top:0;">Stock is automatically <strong>reserved</strong> when a client places an order. Accepting deducts main stock and generates a B2B invoice; rejecting releases the reservation.</p>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Order #</th><th>Client</th><th>Items</th><th class="num">Total</th><th>Status</th><th>Action</th></tr></thead>
+          <tbody>${rows || `<tr><td colspan="6" style="color:#64748b;">No client orders yet.</td></tr>`}</tbody>
+        </table>
+      </div>
+    </div>`;
+}
+
+async function acceptOrder(oid) {
+  try {
+    const res = await api(`/api/orders/${oid}/accept`, { method: "POST" });
+    toast(`Order accepted! Bill ${res.bill_number} generated.`);
+    await loadAll();
+    renderApp();
+  } catch (err) {
+    toast(err.message, true);
+  }
+}
+
+async function rejectOrder(oid) {
+  try {
+    await api(`/api/orders/${oid}/reject`, { method: "POST" });
+    toast("Order rejected & reserved stock released.");
+    await loadAll();
+    renderApp();
+  } catch (err) {
+    toast(err.message, true);
+  }
+}
+
+/* ---------------- Quotations ---------------- */
+function renderQuotations() {
+  const rows = state.quotations
+    .map(
+      (q) => `
+      <tr>
+        <td><strong>${esc(q.quote_number)}</strong><br><small>${esc(q.quote_date)}</small></td>
+        <td>${esc(q.customer_company || q.customer_name)}<br><small>${esc(q.customer_phone)}</small></td>
+        <td><span class="badge ${q.quote_type === "B2B" ? "badge-b2b" : "badge-b2c"}">${esc(q.quote_type)}</span></td>
+        <td class="num"><strong>${fmtINR(q.grand_total)}</strong></td>
+        <td><span class="badge badge-sent">${esc(q.status)}</span></td>
+        <td>
+          <button class="btn btn-sm btn-outline" onclick="window.location.hash='#/view/quote/${esc(q.public_token)}'">View/Print</button>
+          <button class="btn btn-sm btn-outline" onclick="copyLink('quote','${esc(q.public_token)}')">Copy Link</button>
+          ${q.status !== "CONVERTED" ? `<button class="btn btn-sm btn-primary" onclick="convertQuote(${q.id})">Convert to Bill</button>` : ""}
+        </td>
+      </tr>`
+    )
+    .join("");
+  return `
+    <div class="topbar">
+      <h2>Custom Quotations (Registered &amp; Walk-in)</h2>
+      <button class="btn btn-primary" onclick="openCreateQuoteModal()">+ New Quotation</button>
+    </div>
+    <div class="card">
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Quote #</th><th>Customer</th><th>Type</th><th class="num">Total</th><th>Status</th><th>Actions</th></tr></thead>
+          <tbody>${rows || `<tr><td colspan="6" style="color:#64748b;">No quotations yet.</td></tr>`}</tbody>
+        </table>
+      </div>
+    </div>`;
+}
+
+function openCreateQuoteModal() {
+  const prodOpts = state.products.map((p) => `<option value="${p.id}">${esc(p.sku)} — ${esc(p.name)} (₹${p.b2b_price})</option>`).join("");
+  openModal(
+    "Create Custom Quotation (Any Customer)",
+    `<form onsubmit="submitQuote(event)">
+       <div class="form-grid">
+         <div class="field"><label>Customer Name *</label><input id="q-cname" required /></div>
+         <div class="field"><label>Company (Optional)</label><input id="q-comp" /></div>
+         <div class="field"><label>Phone</label><input id="q-phone" /></div>
+         <div class="field"><label>GSTIN (Optional)</label><input id="q-gstin" /></div>
+         <div class="field"><label>Type</label><select id="q-type"><option value="B2B">B2B</option><option value="B2C">B2C</option></select></div>
+         <div class="field"><label>Valid Until</label><input id="q-valid" type="date" /></div>
+       </div>
+       <div class="form-grid">
+         <div class="field"><label>Product</label><select id="q-prod">${prodOpts}</select></div>
+         <div class="field"><label>Qty</label><input id="q-qty" type="number" min="1" value="10" /></div>
+         <div class="field"><label>Custom Unit Price (₹, optional)</label><input id="q-price" type="number" step="0.01" placeholder="Uses catalog price if blank" /></div>
+       </div>
+       <div class="form-grid">
+         <div class="field"><label>Delivery Cost (₹)</label><input id="q-deliv" type="number" step="0.01" value="0" /></div>
+         <div class="field"><label>One-Time Label Printing Cost (₹)</label><input id="q-label" type="number" step="0.01" value="0" /></div>
+       </div>
+       <div class="field"><label>Notes</label><input id="q-notes" placeholder="Payment terms, delivery schedule, etc." /></div>
+       <button class="btn btn-primary" type="submit">Create &amp; Share Quotation</button>
+     </form>`
+  );
+}
+
+async function submitQuote(e) {
+  e.preventDefault();
+  try {
+    const pid = document.getElementById("q-prod").value;
+    const p = state.products.find((x) => String(x.id) === String(pid));
+    const customPrice = document.getElementById("q-price").value;
+    const uPrice = customPrice ? parseFloat(customPrice) : p.b2b_price;
+    const res = await api("/api/quotations", {
+      method: "POST",
+      body: JSON.stringify({
+        customer_name: document.getElementById("q-cname").value,
+        customer_company: document.getElementById("q-comp").value,
+        customer_phone: document.getElementById("q-phone").value,
+        customer_gstin: document.getElementById("q-gstin").value,
+        quote_type: document.getElementById("q-type").value,
+        valid_until: document.getElementById("q-valid").value,
+        delivery_cost: parseFloat(document.getElementById("q-deliv").value || 0),
+        label_printing_cost: parseFloat(document.getElementById("q-label").value || 0),
+        notes: document.getElementById("q-notes").value,
+        items: [{ product_id: p.id, sku: p.sku, item_name: p.name, unit: p.unit, qty: parseInt(document.getElementById("q-qty").value || 1), unit_price: uPrice, gst_rate: p.gst_rate }],
+      }),
+    });
+    closeModal();
+    toast(`Quotation ${res.quote_number} created!`);
+    await loadAll();
+    renderApp();
+  } catch (err) {
+    toast(err.message, true);
+  }
+}
+
+async function convertQuote(qid) {
+  try {
+    const res = await api(`/api/quotations/${qid}/convert`, { method: "POST" });
+    toast(`Converted to Bill ${res.bill_number}!`);
+    await loadAll();
+    renderApp();
+  } catch (err) {
+    toast(err.message, true);
+  }
+}
+
+/* ---------------- Manufacturer Label Printing Costs ---------------- */
+function renderMfgCosts() {
+  const rows = state.mfgCosts
+    .map(
+      (c) => `
+      <tr>
+        <td>${esc(c.cost_date)}</td>
+        <td><strong>${esc(c.manufacturer_name)}</strong><br><small>Inv: ${esc(c.invoice_number || "-")}</small></td>
+        <td>${esc(c.description)}</td>
+        <td class="num"><strong>${fmtINR(c.amount)}</strong></td>
+        <td>${esc(c.client_name || "-")}</td>
+        <td><span class="badge ${c.billed_to_client ? "badge-paid" : "badge-pending"}">${c.billed_to_client ? "Billed to Client" : "Unbilled"}</span></td>
+      </tr>`
+    )
+    .join("");
+  return `
+    <div class="topbar">
+      <h2>Manufacturer One-Time Label Printing Costs</h2>
+      <button class="btn btn-primary" onclick="openMfgCostModal()">+ Log Manufacturer Invoice</button>
+    </div>
+    <div class="card">
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Date</th><th>Manufacturer / Inv #</th><th>Description</th><th class="num">Amount</th><th>Client</th><th>Status</th></tr></thead>
+          <tbody>${rows || `<tr><td colspan="6" style="color:#64748b;">No manufacturer label costs logged yet.</td></tr>`}</tbody>
+        </table>
+      </div>
+    </div>`;
+}
+
+function openMfgCostModal() {
+  openModal(
+    "Log Manufacturer Label Printing Cost",
+    `<form onsubmit="submitMfgCost(event)">
+       <div class="form-grid">
+         <div class="field"><label>Manufacturer Name *</label><input id="m-name" required /></div>
+         <div class="field"><label>Manufacturer Invoice #</label><input id="m-inv" /></div>
+         <div class="field"><label>Amount (₹) *</label><input id="m-amt" type="number" step="0.01" required /></div>
+         <div class="field"><label>Date</label><input id="m-date" type="date" value="${new Date().toISOString().slice(0, 10)}" /></div>
+         <div class="field"><label>Client Name (if pass-through)</label><input id="m-client" /></div>
+         <div class="field"><label>Already Billed to Client?</label><select id="m-billed"><option value="0">No</option><option value="1">Yes</option></select></div>
+       </div>
+       <div class="field"><label>Description *</label><input id="m-desc" required placeholder="e.g. Custom 200ml & 250ml cylinder / label setup" /></div>
+       <button class="btn btn-primary" type="submit">Save Manufacturer Cost</button>
+     </form>`
+  );
+}
+
+async function submitMfgCost(e) {
+  e.preventDefault();
+  try {
+    await api("/api/manufacturer-costs", {
+      method: "POST",
+      body: JSON.stringify({
+        manufacturer_name: document.getElementById("m-name").value,
+        invoice_number: document.getElementById("m-inv").value,
+        amount: parseFloat(document.getElementById("m-amt").value),
+        cost_date: document.getElementById("m-date").value,
+        client_name: document.getElementById("m-client").value,
+        billed_to_client: document.getElementById("m-billed").value === "1",
+        description: document.getElementById("m-desc").value,
+      }),
+    });
+    closeModal();
+    toast("Manufacturer cost logged!");
+    await loadAll();
+    renderApp();
+  } catch (err) {
+    toast(err.message, true);
+  }
+}
+
+/* ---------------- Reports ---------------- */
+async function fetchReport(period, start = "", end = "") {
+  const qs = new URLSearchParams({ period });
+  if (start && end) { qs.set("start_date", start); qs.set("end_date", end); }
+  state.report = await api(`/api/reports?${qs.toString()}`);
+  renderApp();
+}
+
+function renderReports() {
+  const r = state.report;
+  const s = r?.summary || {};
+  const stockRows = (r?.stock_movements || [])
+    .map((m) => `<tr><td>${esc(m.sku)}</td><td>${esc(m.name)}</td><td><span class="badge badge-b2b">${esc(m.change_type)}</span></td><td class="num">${m.total_qty}</td></tr>`)
+    .join("");
+  return `
+    <div class="topbar">
+      <h2>Bills &amp; Stock Reports</h2>
+      <a class="btn btn-outline" href="/api/reports?period=${esc(r?.period || "monthly")}&start_date=${esc(r?.start_date || "")}&end_date=${esc(r?.end_date || "")}&export=csv" onclick="event.preventDefault();downloadReportCSV()">Export CSV</a>
+    </div>
+    <div class="tabs">
+      ${[["weekly", "Weekly"], ["monthly", "Monthly"], ["quarterly", "Quarterly"], ["half_yearly", "Half-Yearly"], ["yearly", "Yearly"]]
+        .map(([k, lbl]) => `<button class="tab-btn ${r?.period === k ? "active" : ""}" onclick="fetchReport('${k}')">${lbl}</button>`)
+        .join("")}
+    </div>
+    <div class="card">
+      <div style="display:flex;gap:10px;align-items:flex-end;flex-wrap:wrap;">
+        <div class="field" style="margin:0;"><label>Custom Start</label><input id="rep-start" type="date" value="${esc(r?.start_date || "")}" /></div>
+        <div class="field" style="margin:0;"><label>Custom End</label><input id="rep-end" type="date" value="${esc(r?.end_date || "")}" /></div>
+        <button class="btn btn-primary" onclick="fetchReport('custom', document.getElementById('rep-start').value, document.getElementById('rep-end').value)">Apply Custom Range</button>
+      </div>
+    </div>
+    <div class="kpi-grid">
+      <div class="kpi-card"><div class="label">Total Revenue (${esc(r?.start_date)} to ${esc(r?.end_date)})</div><div class="value">${fmtINR(s.total_revenue)}</div></div>
+      <div class="kpi-card"><div class="label">B2B (${s.b2b_count || 0} bills)</div><div class="value">${fmtINR(s.b2b_revenue)}</div></div>
+      <div class="kpi-card"><div class="label">B2C (${s.b2c_count || 0} bills)</div><div class="value">${fmtINR(s.b2c_revenue)}</div></div>
+      <div class="kpi-card"><div class="label">GST Collected</div><div class="value">${fmtINR(s.gst_collected)}</div></div>
+    </div>
+    <div class="card">
+      <div class="card-header"><h3>Stock Movement Summary</h3></div>
+      <div class="table-wrap"><table><thead><tr><th>SKU</th><th>Product</th><th>Movement</th><th class="num">Total Qty</th></tr></thead><tbody>${stockRows || `<tr><td colspan="4" style="color:#64748b;">No stock movements in this period.</td></tr>`}</tbody></table></div>
+    </div>`;
+}
+
+async function downloadReportCSV() {
+  const r = state.report;
+  const qs = new URLSearchParams({ period: r.period, start_date: r.start_date, end_date: r.end_date, export: "csv" });
+  const res = await fetch(`/api/reports?${qs}`, { headers: { Authorization: `Bearer ${state.token}` } });
+  const blob = await res.blob();
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = `vanyabill_report_${r.start_date}_to_${r.end_date}.csv`;
+  a.click();
+}
+
+/* ---------------- Customers & Client Logins ---------------- */
+function renderCustomers() {
+  const custRows = state.customers.map((c) => `<tr><td><strong>${esc(c.company_name || c.name)}</strong></td><td><span class="badge ${c.customer_type === "B2B" ? "badge-b2b" : "badge-b2c"}">${esc(c.customer_type)}</span></td><td>${esc(c.phone)}</td><td>${esc(c.gstin || "Non-GSTIN")}</td></tr>`).join("");
+  const clientRows = state.clients.map((cl) => `<tr><td><code>${esc(cl.username)}</code></td><td><strong>${esc(cl.company_name || cl.full_name)}</strong></td><td>${esc(cl.phone)}</td><td>${esc(cl.gstin || "-")}</td></tr>`).join("");
+  return `
+    <div class="topbar">
+      <h2>Customers &amp; Client Portal Logins</h2>
+      <div style="display:flex;gap:8px;">
+        <button class="btn btn-outline" onclick="openAddCustomerModal()">+ Add Customer</button>
+        <button class="btn btn-primary" onclick="openAddClientLoginModal()">+ Create Client Login</button>
+      </div>
+    </div>
+    <div class="card"><div class="card-header"><h3>Client Portal Accounts</h3></div><div class="table-wrap"><table><thead><tr><th>Username</th><th>Company / Name</th><th>Phone</th><th>GSTIN</th></tr></thead><tbody>${clientRows}</tbody></table></div></div>
+    <div class="card"><div class="card-header"><h3>Saved B2B &amp; B2C Customers</h3></div><div class="table-wrap"><table><thead><tr><th>Name</th><th>Type</th><th>Phone</th><th>GSTIN</th></tr></thead><tbody>${custRows || `<tr><td colspan="4" style="color:#64748b;">No saved customers yet.</td></tr>`}</tbody></table></div></div>`;
+}
+
+function openAddCustomerModal() {
+  openModal("Add Customer", `<form onsubmit="submitCustomer(event)"><div class="form-grid"><div class="field"><label>Name *</label><input id="cu-name" required /></div><div class="field"><label>Type</label><select id="cu-type"><option value="B2B">B2B</option><option value="B2C">B2C</option></select></div><div class="field"><label>Phone</label><input id="cu-phone" /></div><div class="field"><label>GSTIN (Optional)</label><input id="cu-gstin" /></div><div class="field"><label>Address</label><input id="cu-addr" /></div></div><button class="btn btn-primary" type="submit">Save Customer</button></form>`);
+}
+
+async function submitCustomer(e) {
+  e.preventDefault();
+  await api("/api/customers", { method: "POST", body: JSON.stringify({ name: document.getElementById("cu-name").value, customer_type: document.getElementById("cu-type").value, phone: document.getElementById("cu-phone").value, gstin: document.getElementById("cu-gstin").value, address: document.getElementById("cu-addr").value }) });
+  closeModal(); toast("Customer saved!"); await loadAll(); renderApp();
+}
+
+function openAddClientLoginModal() {
+  openModal("Create Client Portal Login", `<form onsubmit="submitClientLogin(event)"><div class="form-grid"><div class="field"><label>Username *</label><input id="cl-user" required /></div><div class="field"><label>Password *</label><input id="cl-pass" type="password" required /></div><div class="field"><label>Full Name *</label><input id="cl-name" required /></div><div class="field"><label>Company</label><input id="cl-comp" /></div><div class="field"><label>Phone</label><input id="cl-phone" /></div><div class="field"><label>GSTIN</label><input id="cl-gstin" /></div></div><button class="btn btn-primary" type="submit">Create Client Account</button></form>`);
+}
+
+async function submitClientLogin(e) {
+  e.preventDefault();
+  try {
+    await api("/api/clients", { method: "POST", body: JSON.stringify({ username: document.getElementById("cl-user").value, password: document.getElementById("cl-pass").value, full_name: document.getElementById("cl-name").value, company_name: document.getElementById("cl-comp").value, phone: document.getElementById("cl-phone").value, gstin: document.getElementById("cl-gstin").value }) });
+    closeModal(); toast("Client login created!"); await loadAll(); renderApp();
+  } catch (err) { toast(err.message, true); }
+}
+
+/* ---------------- Settings ---------------- */
+function renderSettings() {
+  const s = state.settings;
+  return `
+    <div class="topbar"><h2>Business Settings</h2></div>
+    <div class="card">
+      <form onsubmit="saveSettings(event)">
+        <div class="form-grid">
+          <div class="field"><label>Business Name</label><input id="s-bname" value="${esc(s.business_name || "")}" /></div>
+          <div class="field"><label>Brand Name</label><input id="s-brand" value="${esc(s.brand_name || "")}" /></div>
+          <div class="field"><label>Phone</label><input id="s-phone" value="${esc(s.business_phone || "")}" /></div>
+          <div class="field"><label>Email</label><input id="s-email" value="${esc(s.business_email || "")}" /></div>
+          <div class="field"><label>GSTIN</label><input id="s-gstin" value="${esc(s.business_gstin || "")}" /></div>
+          <div class="field"><label>State</label><input id="s-state" value="${esc(s.business_state || "Haryana")}" /></div>
+        </div>
+        <div class="field"><label>Address</label><input id="s-addr" value="${esc(s.business_address || "")}" /></div>
+        <button class="btn btn-primary" type="submit">Save Settings</button>
+      </form>
+    </div>`;
+}
+
+async function saveSettings(e) {
+  e.preventDefault();
+  await api("/api/settings", {
+    method: "POST",
+    body: JSON.stringify({
+      business_name: document.getElementById("s-bname").value,
+      brand_name: document.getElementById("s-brand").value,
+      business_phone: document.getElementById("s-phone").value,
+      business_email: document.getElementById("s-email").value,
+      business_gstin: document.getElementById("s-gstin").value,
+      business_state: document.getElementById("s-state").value,
+      business_address: document.getElementById("s-addr").value,
+    }),
+  });
+  toast("Settings saved!");
+  await loadAll();
+  renderApp();
+}
+
+/* ---------------- Client Portal Views ---------------- */
+function renderClientCatalog() {
+  const rows = state.products
+    .map(
+      (p) => `
+      <tr>
+        <td><strong>${esc(p.sku)}</strong></td>
+        <td><strong>${esc(p.name)}</strong><br><small style="color:#64748b">${esc(p.description)}</small></td>
+        <td class="num"><span class="badge ${p.available_qty > 0 ? "badge-paid" : "badge-low"}">${p.available_qty} ${esc(p.unit)}</span></td>
+        <td class="num">${fmtINR(p.b2b_price)}</td>
+        <td class="num">${p.gst_rate}%</td>
+        <td class="num">${fmtINR(p.delivery_cost)} / ${esc(p.unit)}</td>
+        <td><input type="number" min="0" max="${p.available_qty}" value="${state.cart[p.id] || 0}" style="width:75px;" onchange="state.cart[${p.id}]=parseInt(this.value||0)" /></td>
+      </tr>`
+    )
+    .join("");
+  return `
+    <div class="topbar">
+      <h2>Available Catalog &amp; Quick Order</h2>
+      <button class="btn btn-primary" onclick="placeClientOrder()">Place Order &amp; Reserve Stock</button>
+    </div>
+    <div class="card">
+      <p style="margin-top:0;font-size:13px;color:#475569;">Placing an order immediately <strong>reserves</strong> your requested quantity so it cannot be sold to another buyer while we process it.</p>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>SKU</th><th>Product</th><th class="num">Available Stock</th><th class="num">Price</th><th class="num">GST</th><th class="num">Delivery</th><th>Order Qty</th></tr></thead>
+          <tbody>${rows}</tbody>
+        </table>
+      </div>
+    </div>`;
+}
+
+async function placeClientOrder() {
+  const items = Object.entries(state.cart)
+    .filter(([, qty]) => qty > 0)
+    .map(([pid, qty]) => ({ product_id: parseInt(pid), qty }));
+  if (!items.length) { toast("Enter quantity for at least one item", true); return; }
+  try {
+    const res = await api("/api/orders", { method: "POST", body: JSON.stringify({ items }) });
+    state.cart = {};
+    toast(`Order ${res.order_number} placed & stock reserved! Delivery OTP: ${res.delivery_otp}`);
+    await loadAll();
+    state.tab = "client_orders";
+    renderApp();
+  } catch (err) {
+    toast(err.message, true);
+  }
+}
+
+function renderClientOrders() {
+  const rows = state.orders
+    .map((o) => {
+      const itemsStr = (o.items || []).map((i) => `${esc(i.sku)} × ${i.qty}`).join(", ");
+      return `
+        <tr>
+          <td><strong>${esc(o.order_number)}</strong><br><small>${esc(o.created_at)}</small></td>
+          <td>${itemsStr}</td>
+          <td class="num"><strong>${fmtINR(o.grand_total)}</strong></td>
+          <td><span class="badge ${o.status === "ACCEPTED" ? "badge-accepted" : o.status === "PENDING" ? "badge-pending" : "badge-rejected"}">${esc(o.status)}</span></td>
+          <td><code>${esc(o.delivery_otp)}</code><br><small>${esc(o.delivery_status)}</small></td>
+          <td>${o.bill_public_token ? `<button class="btn btn-sm btn-outline" onclick="window.location.hash='#/view/bill/${esc(o.bill_public_token)}'">View Bill</button>` : "-"}</td>
+        </tr>`;
+    })
+    .join("");
+  return `
+    <div class="topbar"><h2>My Orders &amp; Delivery OTP</h2></div>
+    <div class="card">
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Order #</th><th>Items</th><th class="num">Total</th><th>Status</th><th>Delivery OTP</th><th>Bill</th></tr></thead>
+          <tbody>${rows || `<tr><td colspan="6" style="color:#64748b;">No orders placed yet.</td></tr>`}</tbody>
+        </table>
+      </div>
+    </div>`;
+}
+
+/* ---------------- Bootstrap ---------------- */
+async function init() {
+  if (await renderPublicRoute()) return;
+  if (state.token) {
+    try {
+      const me = await api("/api/auth/me");
+      state.user = me.user;
+      state.tab = state.user.role === "client" ? "client_catalog" : "dashboard";
+      await loadAll();
+      renderApp();
+      return;
+    } catch (_) {
+      state.token = "";
+      localStorage.removeItem("vb_token");
+    }
+  }
+  renderLogin();
+}
+
+window.addEventListener("hashchange", init);
+init();
