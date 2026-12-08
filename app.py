@@ -316,6 +316,12 @@ def init_db() -> None:
             "enable_tds": "0",
             "enable_tcs": "0",
             "signature_data": "",
+            "bank_account_name": "Vanya Traders",
+            "bank_ifsc": "HDFC0003465",
+            "bank_account_no": "50200095425586",
+            "bank_name": "BHOPANI",
+            "upi_id": "8510802777@hdfcbank",
+            "terms_conditions": "1. Goods once sold will not be taken back or exchanged\n2. All disputes are subject to Faridabad jurisdiction only",
             "b2b_seq": "1",
             "b2c_seq": "1",
             "quote_seq": "1",
@@ -879,7 +885,8 @@ class VanyaBillHandler(BaseHTTPRequestHandler):
                     "business_name", "brand_name", "business_address", "business_city", "business_pincode",
                     "business_phone", "business_email", "business_gstin", "business_pan", "business_state",
                     "gst_registered", "business_type", "industry_type", "registration_type",
-                    "enable_einvoicing", "enable_tds", "enable_tcs", "signature_data"
+                    "enable_einvoicing", "enable_tds", "enable_tcs", "signature_data",
+                    "bank_account_name", "bank_ifsc", "bank_account_no", "bank_name", "upi_id", "terms_conditions"
                 }
                 for k, v in body.items():
                     if k in allowed:
