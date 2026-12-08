@@ -152,6 +152,7 @@ def init_db() -> None:
                 customer_gstin TEXT DEFAULT '',
                 customer_state TEXT DEFAULT 'Haryana',
                 bill_date TEXT NOT NULL,
+                due_date TEXT DEFAULT '',
                 subtotal REAL NOT NULL DEFAULT 0,
                 gst_total REAL NOT NULL DEFAULT 0,
                 cgst_total REAL NOT NULL DEFAULT 0,
@@ -162,6 +163,7 @@ def init_db() -> None:
                 discount_amount REAL NOT NULL DEFAULT 0,
                 grand_total REAL NOT NULL DEFAULT 0,
                 payment_status TEXT NOT NULL DEFAULT 'UNPAID' CHECK(payment_status IN ('PAID', 'PARTIAL', 'UNPAID')),
+                amount_received REAL NOT NULL DEFAULT 0,
                 payment_mode TEXT DEFAULT 'Cash',
                 delivery_status TEXT NOT NULL DEFAULT 'PENDING' CHECK(delivery_status IN ('PENDING', 'OUT_FOR_DELIVERY', 'DELIVERED')),
                 delivery_otp TEXT NOT NULL,
@@ -295,6 +297,10 @@ def init_db() -> None:
             conn.execute("ALTER TABLE bills ADD COLUMN previous_balance REAL NOT NULL DEFAULT 0")
         if "total_balance" not in cols:
             conn.execute("ALTER TABLE bills ADD COLUMN total_balance REAL NOT NULL DEFAULT 0")
+        if "due_date" not in cols:
+            conn.execute("ALTER TABLE bills ADD COLUMN due_date TEXT DEFAULT ''")
+        if "amount_received" not in cols:
+            conn.execute("ALTER TABLE bills ADD COLUMN amount_received REAL NOT NULL DEFAULT 0")
 
         # Seed default settings only if missing (never overwrite existing user data)
         defaults = {
@@ -714,10 +720,10 @@ class VanyaBillHandler(BaseHTTPRequestHandler):
                 total_bills = conn.execute("SELECT COUNT(*) FROM bills").fetchone()[0]
                 b2b_rev = conn.execute("SELECT COALESCE(SUM(grand_total), 0) FROM bills WHERE bill_type='B2B'").fetchone()[0]
                 b2c_rev = conn.execute("SELECT COALESCE(SUM(grand_total), 0) FROM bills WHERE bill_type='B2C'").fetchone()[0]
-                # Keep outstanding invoices in To Collect even after delivery. Only an
-                # explicit PAID state contributes to the collected total.
-                to_collect = conn.execute("SELECT COALESCE(SUM(grand_total), 0) FROM bills WHERE payment_status IN ('UNPAID', 'PARTIAL')").fetchone()[0]
-                delivered_to_collect = conn.execute("SELECT COALESCE(SUM(grand_total), 0) FROM bills WHERE delivery_status='DELIVERED' AND payment_status IN ('UNPAID', 'PARTIAL')").fetchone()[0]
+                # Only delivered invoices with an unpaid balance count as collectible.
+                # An explicit PAID state contributes to the collected total.
+                to_collect = conn.execute("SELECT COALESCE(SUM(MAX(0, grand_total - amount_received)), 0) FROM bills WHERE delivery_status='DELIVERED' AND payment_status IN ('UNPAID', 'PARTIAL')").fetchone()[0]
+                delivered_to_collect = conn.execute("SELECT COALESCE(SUM(grand_total - amount_received), 0) FROM bills WHERE delivery_status='DELIVERED' AND payment_status IN ('UNPAID', 'PARTIAL')").fetchone()[0]
                 total_collected = conn.execute("SELECT COALESCE(SUM(grand_total), 0) FROM bills WHERE payment_status = 'PAID'").fetchone()[0]
                 paid_bill_count = conn.execute("SELECT COUNT(*) FROM bills WHERE payment_status = 'PAID'").fetchone()[0]
                 to_pay = conn.execute("SELECT COALESCE(SUM(amount), 0) FROM manufacturer_costs WHERE billed_to_client = 0").fetchone()[0]
@@ -1318,11 +1324,133 @@ class VanyaBillHandler(BaseHTTPRequestHandler):
 
             if path.startswith("/api/bills/") and path.endswith("/payment"):
                 bid = int(path.split("/")[3])
+                bill = conn.execute("SELECT grand_total, amount_received, previous_balance FROM bills WHERE id = ?", (bid,)).fetchone()
+                if not bill:
+                    self.send_json({"error": "Invoice not found"}, 404)
+                    return
+                status = body.get("payment_status") or "PAID"
+                if body.get("amount_received") is not None:
+                    received = min(float(bill["grand_total"]), max(0, float(body.get("amount_received") or 0)))
+                    status = "PAID" if received >= float(bill["grand_total"]) else "PARTIAL" if received > 0 else "UNPAID"
+                elif status == "PAID":
+                    received = float(bill["grand_total"])
+                else:
+                    received = float(bill["amount_received"] or 0)
                 conn.execute(
-                    "UPDATE bills SET payment_status = ?, payment_mode = ? WHERE id = ?",
-                    (body.get("payment_status") or "PAID", body.get("payment_mode") or "Cash", bid),
+                    "UPDATE bills SET payment_status = ?, amount_received = ?, total_balance = previous_balance + MAX(0, grand_total - ?), payment_mode = ? WHERE id = ?",
+                    (status, received, received, body.get("payment_mode") or "Cash", bid),
                 )
-                self.send_json({"ok": True})
+                self.send_json({"ok": True, "payment_status": status, "amount_received": round(received, 2)})
+                return
+
+            if path.startswith("/api/bills/") and len(path.strip("/").split("/")) == 3:
+                bid = int(path.split("/")[3])
+                bill = conn.execute("SELECT * FROM bills WHERE id = ?", (bid,)).fetchone()
+                if not bill:
+                    self.send_json({"error": "Invoice not found"}, 404)
+                    return
+                items = body.get("items") or []
+                if not items:
+                    self.send_json({"error": "Invoice must contain at least one item"}, 400)
+                    return
+                cname = (body.get("customer_name") or "").strip()
+                if not cname:
+                    self.send_json({"error": "Customer name is required"}, 400)
+                    return
+                try:
+                    conn.execute("BEGIN IMMEDIATE")
+                    old_items = conn.execute("SELECT product_id, qty FROM bill_items WHERE bill_id = ?", (bid,)).fetchall()
+                    now = now_iso()
+                    # Restore the original quantities first. Applying the revised rows below
+                    # then records only the corrected stock position inside this transaction.
+                    for old_item in old_items:
+                        if not old_item["product_id"]:
+                            continue
+                        product = conn.execute("SELECT * FROM products WHERE id = ?", (old_item["product_id"],)).fetchone()
+                        if not product:
+                            continue
+                        new_stock = int(product["stock_qty"]) + int(old_item["qty"])
+                        conn.execute("UPDATE products SET stock_qty = ?, updated_at = ? WHERE id = ?", (new_stock, now, product["id"]))
+                        conn.execute(
+                            """INSERT INTO stock_ledger(product_id, change_type, qty_delta, reserved_delta, balance_after, reserved_after, reference_type, reference_id, note, created_at)
+                               VALUES (?, 'INVOICE_EDIT_RESTORE', ?, 0, ?, ?, 'BILL', ?, ?, ?)""",
+                            (product["id"], int(old_item["qty"]), new_stock, product["reserved_qty"], bill["bill_number"], f"Restored before editing {bill['bill_number']}", now),
+                        )
+
+                    subtotal = 0.0
+                    gst_total = 0.0
+                    parsed_items = []
+                    for item in items:
+                        qty = int(item.get("qty") or 0)
+                        if qty <= 0:
+                            raise ValueError("Item quantity must be positive")
+                        price = float(item.get("unit_price") or 0)
+                        gst_rate = float(item.get("gst_rate") or 0)
+                        product_id = item.get("product_id")
+                        sku = item.get("sku") or ""
+                        item_name = item.get("item_name") or ""
+                        hsn_code = item.get("hsn_code") or ""
+                        unit = item.get("unit") or "Unit"
+                        if product_id:
+                            product = conn.execute("SELECT * FROM products WHERE id = ?", (int(product_id),)).fetchone()
+                            if not product:
+                                raise ValueError(f"Product {product_id} not found")
+                            available = int(product["stock_qty"]) - int(product["reserved_qty"])
+                            if available < qty:
+                                raise ValueError(f"Insufficient available stock for {product['name']} (Available: {available}, Requested: {qty})")
+                            new_stock = int(product["stock_qty"]) - qty
+                            conn.execute("UPDATE products SET stock_qty = ?, updated_at = ? WHERE id = ?", (new_stock, now, product["id"]))
+                            conn.execute(
+                                """INSERT INTO stock_ledger(product_id, change_type, qty_delta, reserved_delta, balance_after, reserved_after, reference_type, reference_id, note, created_at)
+                                   VALUES (?, 'INVOICE_EDIT_SALE', ?, 0, ?, ?, 'BILL', ?, ?, ?)""",
+                                (product["id"], -qty, new_stock, product["reserved_qty"], bill["bill_number"], f"Applied edited invoice {bill['bill_number']}", now),
+                            )
+                            sku = product["sku"]
+                            item_name = item_name or product["name"]
+                            hsn_code = hsn_code or product["hsn_code"]
+                            unit = unit or product["unit"]
+                        line_subtotal = round(qty * price, 2)
+                        line_tax = round(line_subtotal * gst_rate / 100.0, 2)
+                        subtotal += line_subtotal
+                        gst_total += line_tax
+                        parsed_items.append((product_id, sku, item_name, hsn_code, unit, qty, price, gst_rate, line_tax, round(line_subtotal + line_tax, 2)))
+
+                    business_state = (conn.execute("SELECT value FROM settings WHERE key='business_state'").fetchone() or {"value": "Haryana"})["value"]
+                    customer_state = body.get("customer_state") or business_state
+                    interstate = customer_state.strip().lower() != business_state.strip().lower()
+                    igst = round(gst_total, 2) if interstate else 0.0
+                    cgst = round(gst_total / 2.0, 2) if not interstate else 0.0
+                    sgst = round(gst_total - cgst, 2) if not interstate else 0.0
+                    delivery_cost = float(body.get("delivery_cost") or 0)
+                    label_cost = float(body.get("label_printing_cost") or 0)
+                    discount = float(body.get("discount_amount") or 0)
+                    grand = round(subtotal + gst_total + delivery_cost + label_cost - discount, 2)
+                    received = min(grand, max(0, float(body.get("amount_received") or 0)))
+                    payment_status = "PAID" if received >= grand and grand > 0 else "PARTIAL" if received > 0 else "UNPAID"
+                    previous_balance = round(conn.execute(
+                        "SELECT COALESCE(SUM(MAX(0, grand_total - amount_received)), 0) FROM bills WHERE id != ? AND LOWER(customer_name) = LOWER(?) AND payment_status != 'PAID'",
+                        (bid, cname),
+                    ).fetchone()[0], 2)
+                    conn.execute(
+                        """UPDATE bills SET customer_id=?, customer_name=?, customer_phone=?, customer_address=?, customer_gstin=?, customer_state=?, bill_date=?, due_date=?, subtotal=?, gst_total=?, cgst_total=?, sgst_total=?, igst_total=?, delivery_cost=?, label_printing_cost=?, discount_amount=?, grand_total=?, previous_balance=?, total_balance=?, payment_status=?, amount_received=?, payment_mode=?, notes=? WHERE id=?""",
+                        (body.get("customer_id"), cname, body.get("customer_phone") or "", body.get("customer_address") or "", body.get("customer_gstin") or "", customer_state, body.get("bill_date") or bill["bill_date"], body.get("due_date") or "", round(subtotal, 2), round(gst_total, 2), cgst, sgst, igst, round(delivery_cost, 2), round(label_cost, 2), round(discount, 2), grand, previous_balance, round(previous_balance + max(0, grand - received), 2), payment_status, round(received, 2), body.get("payment_mode") or "Cash", body.get("notes") or "", bid),
+                    )
+                    conn.execute("DELETE FROM bill_items WHERE bill_id = ?", (bid,))
+                    conn.executemany(
+                        """INSERT INTO bill_items(bill_id, product_id, sku, item_name, hsn_code, unit, qty, unit_price, gst_rate, gst_amount, line_total)
+                           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                        [(bid, *item) for item in parsed_items],
+                    )
+                    conn.execute("COMMIT")
+                    self.send_json({"ok": True, "id": bid, "bill_number": bill["bill_number"]})
+                except ValueError as error:
+                    if conn.in_transaction:
+                        conn.execute("ROLLBACK")
+                    self.send_json({"error": str(error)}, 400)
+                except Exception:
+                    if conn.in_transaction:
+                        conn.execute("ROLLBACK")
+                    self.send_json({"error": "Unable to update invoice"}, 500)
                 return
 
             self.send_json({"error": "Endpoint not found"}, 404)
@@ -1413,17 +1541,21 @@ class VanyaBillHandler(BaseHTTPRequestHandler):
         else:
             prev_bal = round(
                 conn.execute(
-                    "SELECT COALESCE(SUM(grand_total), 0) FROM bills WHERE LOWER(customer_name) = LOWER(?) AND payment_status != 'PAID'",
+                    "SELECT COALESCE(SUM(MAX(0, grand_total - amount_received)), 0) FROM bills WHERE LOWER(customer_name) = LOWER(?) AND payment_status != 'PAID'",
                     (cname,),
                 ).fetchone()[0],
                 2,
             )
         p_stat = body.get("payment_status") or "UNPAID"
-        tot_bal = round(prev_bal + (0 if p_stat == "PAID" else grand), 2)
+        amount_received = float(body.get("amount_received") or 0)
+        if p_stat == "PAID" and amount_received <= 0:
+            amount_received = grand
+        amount_received = min(grand, max(0, amount_received))
+        tot_bal = round(prev_bal + max(0, grand - amount_received), 2)
 
         cur = conn.execute(
-            """INSERT INTO bills(bill_number, bill_type, customer_id, customer_name, customer_phone, customer_email, customer_address, customer_gstin, customer_state, bill_date, subtotal, gst_total, cgst_total, sgst_total, igst_total, delivery_cost, label_printing_cost, discount_amount, grand_total, previous_balance, total_balance, payment_status, payment_mode, delivery_status, delivery_otp, notes, public_token, order_id, created_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', ?, ?, ?, ?, ?)""",
+            """INSERT INTO bills(bill_number, bill_type, customer_id, customer_name, customer_phone, customer_email, customer_address, customer_gstin, customer_state, bill_date, due_date, subtotal, gst_total, cgst_total, sgst_total, igst_total, delivery_cost, label_printing_cost, discount_amount, grand_total, previous_balance, total_balance, payment_status, amount_received, payment_mode, delivery_status, delivery_otp, notes, public_token, order_id, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', ?, ?, ?, ?, ?)""",
             (
                 bill_num,
                 bill_type,
@@ -1435,6 +1567,7 @@ class VanyaBillHandler(BaseHTTPRequestHandler):
                 body.get("customer_gstin") or "",
                 c_state,
                 body.get("bill_date") or today_str(),
+                body.get("due_date") or "",
                 round(subtotal, 2),
                 round(gst_total, 2),
                 cgst,
@@ -1447,6 +1580,7 @@ class VanyaBillHandler(BaseHTTPRequestHandler):
                 prev_bal,
                 tot_bal,
                 p_stat,
+                round(amount_received, 2),
                 body.get("payment_mode") or "Cash",
                 otp,
                 body.get("notes") or "",

@@ -20,6 +20,7 @@ const state = {
   dashboard: null,
   report: null,
   cart: {},
+  billViewId: null,
 };
 
 const fmtINR = (n) => "₹" + Number(n || 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -94,24 +95,29 @@ async function renderPublicRoute() {
 }
 
 function numberToIndianWords(num) {
-  num = Math.round(Number(num || 0));
-  if (num === 0) return "Zero Rupees Only";
   const a = ["", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine", "Ten", "Eleven", "Twelve", "Thirteen", "Fourteen", "Fifteen", "Sixteen", "Seventeen", "Eighteen", "Nineteen"];
   const b = ["", "", "Twenty", "Thirty", "Forty", "Fifty", "Sixty", "Seventy", "Eighty", "Ninety"];
   const two = (n) => (n < 20 ? a[n] : b[Math.floor(n / 10)] + (n % 10 ? " " + a[n % 10] : ""));
   const three = (n) => (n >= 100 ? a[Math.floor(n / 100)] + " Hundred" + (n % 100 ? " " + two(n % 100) : "") : two(n));
-  let res = "";
-  const crore = Math.floor(num / 10000000); num %= 10000000;
-  const lakh = Math.floor(num / 100000); num %= 100000;
-  const thou = Math.floor(num / 1000); num %= 1000;
-  if (crore) res += two(crore) + " Crore ";
-  if (lakh) res += two(lakh) + " Lakh ";
-  if (thou) res += two(thou) + " Thousand ";
-  if (num) res += three(num);
-  return res.trim() + " Rupees Only";
+  const wordsForInteger = (value) => {
+    if (!value) return "Zero";
+    let words = "";
+    let part = Math.floor(value / 10000000); value %= 10000000;
+    if (part) words += two(part) + " Crore ";
+    part = Math.floor(value / 100000); value %= 100000;
+    if (part) words += two(part) + " Lakh ";
+    part = Math.floor(value / 1000); value %= 1000;
+    if (part) words += two(part) + " Thousand ";
+    if (value) words += three(value);
+    return words.trim();
+  };
+  const paiseTotal = Math.round(Math.abs(Number(num || 0)) * 100);
+  const rupees = Math.floor(paiseTotal / 100);
+  const paise = paiseTotal % 100;
+  return `${wordsForInteger(rupees)} Rupees${paise ? ` and ${wordsForInteger(paise)} Paise` : ""} Only`;
 }
 
-function renderPrintableBillHTML(bill, biz) {
+function renderPrintableBillHTML(bill, biz, internal = false) {
   const rows = (bill.items || [])
     .map(
       (it, idx) => `
@@ -131,13 +137,13 @@ function renderPrintableBillHTML(bill, biz) {
     ? `<img src="${biz.signature_data}" alt="Signature" style="max-height:52px;display:block;margin:4px 0 4px auto;" />`
     : `<div style="height:40px;"></div>`;
   const totalQty = (bill.items || []).reduce((acc, i) => acc + Number(i.qty || 0), 0);
-  const receivedAmt = bill.payment_status === "PAID" ? bill.grand_total : 0;
+  const receivedAmt = Number(bill.amount_received || (bill.payment_status === "PAID" ? bill.grand_total : 0));
   const balanceAmt = Math.max(0, Number(bill.grand_total || 0) - Number(receivedAmt || 0));
   const termsLines = (biz.terms_conditions || "1. Goods once sold will not be taken back or exchanged\n2. All disputes are subject to Faridabad jurisdiction only")
     .split(/\r?\n/)
     .map((l) => `<div>${esc(l)}</div>`)
     .join("");
-  const upiStr = `upi://pay?pa=${encodeURIComponent(biz.upi_id || "8510802777@hdfcbank")}&pn=${encodeURIComponent(biz.business_name || "Vanya Traders")}&am=${bill.grand_total}&cu=INR`;
+  const upiStr = `upi://pay?pa=${encodeURIComponent(biz.upi_id || "8510802777@hdfcbank")}&pn=${encodeURIComponent(biz.business_name || "Vanya Traders")}&am=${balanceAmt}&cu=INR`;
 
   const taxRows = (bill.items || [])
     .map(
@@ -154,7 +160,7 @@ function renderPrintableBillHTML(bill, biz) {
 
   return `
     <div class="doc-sheet">
-      <div class="no-print" style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;gap:8px;flex-wrap:wrap;">
+      ${internal ? "" : `<div class="no-print" style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;gap:8px;flex-wrap:wrap;">
         <button class="btn btn-outline" onclick="window.location.hash=''; init();">Back to App</button>
         <div style="display:flex;gap:8px;">
           ${bill.delivery_status !== "DELIVERED" ? `<button class="btn btn-success" onclick="confirmDeliveryFromPublic('${esc(bill.public_token)}')">Mark as Delivered</button>` : `<span class="badge badge-delivered" style="align-self:center;padding:7px 10px;">Delivery Confirmed</span>`}
@@ -162,7 +168,7 @@ function renderPrintableBillHTML(bill, biz) {
           <button class="btn btn-outline" onclick="document.getElementById('tax-inv-view').style.display='none';document.getElementById('paper-slip-view').style.display='block';">Paper Delivery Slip</button>
           <button class="btn btn-primary" onclick="window.print()">Print / Save PDF</button>
         </div>
-      </div>
+      </div>`}
 
       <div id="tax-inv-view">
         <div style="display:flex;align-items:center;gap:18px;margin-bottom:14px;">
@@ -291,7 +297,8 @@ function renderPrintableBillHTML(bill, biz) {
           <table style="width:320px;">
             <tr><td>Current Bill</td><td class="num">${fmtINR(bill.grand_total)}</td></tr>
             <tr><td>Back Bal (Previous Balance)</td><td class="num">${fmtINR(bill.previous_balance || 0)}</td></tr>
-            <tr><th>Total Bal</th><th class="num">${fmtINR(bill.total_balance ?? bill.grand_total)}</th></tr>
+            <tr><td>Received</td><td class="num">${fmtINR(receivedAmt)}</td></tr>
+            <tr><th>Balance Due</th><th class="num">${fmtINR(balanceAmt)}</th></tr>
           </table>
         </div>
         <div style="display:flex;justify-content:space-between;align-items:flex-end;margin-top:28px;">
@@ -530,7 +537,7 @@ function renderApp() {
     const groupActive = {
       parties: state.tab === "customers",
       items: state.tab === "inventory",
-      sales: state.tab === "bills" || state.tab === "quotations",
+      sales: state.tab === "bills" || state.tab === "bill_view" || state.tab === "quotations",
       purchases: false,
       staff: false,
     };
@@ -541,7 +548,7 @@ function renderApp() {
     };
     const childItem = (id, label) => {
       const isBuilt = Boolean(id);
-      const active = isBuilt && state.tab === id;
+      const active = isBuilt && (state.tab === id || (id === "bills" && state.tab === "bill_view"));
       return `<button class="nav-sub-btn ${active ? "active" : ""}" onclick="${isBuilt ? `switchTab('${id}')` : `openUnbuiltModule('${esc(label)}')`}"><span class="nav-sub-dot"></span><span>${esc(label)}</span></button>`;
     };
     const navGroup = (id, label, glyph, children) => {
@@ -582,6 +589,7 @@ function renderApp() {
   if (isAdmin) {
     if (state.tab === "dashboard") bodyHTML = renderDashboard();
     else if (state.tab === "bills") bodyHTML = renderBills();
+    else if (state.tab === "bill_view") bodyHTML = renderBillDetail();
     else if (state.tab === "inventory") bodyHTML = renderInventory();
     else if (state.tab === "orders") bodyHTML = renderAdminOrders();
     else if (state.tab === "quotations") bodyHTML = renderQuotations();
@@ -636,8 +644,8 @@ function renderDashboard() {
   const unpaidBills = bills.filter((bill) => ["UNPAID", "PARTIAL"].includes(String(bill.payment_status || "").toUpperCase()));
   const deliveredUnpaidBills = unpaidBills.filter((bill) => String(bill.delivery_status || "").toUpperCase() === "DELIVERED");
   const paidBills = bills.filter((bill) => String(bill.payment_status || "").toUpperCase() === "PAID");
-  const toCollect = moneyTotal(unpaidBills);
-  const deliveredToCollect = moneyTotal(deliveredUnpaidBills);
+  const toCollect = deliveredUnpaidBills.reduce((sum, bill) => sum + billOutstandingAmount(bill), 0);
+  const deliveredToCollect = deliveredUnpaidBills.reduce((sum, bill) => sum + billOutstandingAmount(bill), 0);
   const totalCollected = moneyTotal(paidBills);
   const b2bRevenue = moneyTotal(bills.filter((bill) => bill.bill_type === "B2B"));
   const b2cRevenue = moneyTotal(bills.filter((bill) => bill.bill_type === "B2C"));
@@ -699,9 +707,9 @@ function renderDashboard() {
 
     <div class="overview-grid">
       <div class="ov-card ov-collect" onclick="state.billFilter='ALL';switchTab('bills')">
-        <div class="ov-label">↓ To Collect (Unpaid Bills)</div>
+        <div class="ov-label">↓ To Collect (Delivered, Unpaid)</div>
         <div class="ov-value">${fmtINR(toCollect)}</div>
-        <div class="ov-sub">Delivered, unpaid: ${fmtINR(deliveredToCollect)} • B2B: ${fmtINR(b2bRevenue)} • B2C: ${fmtINR(b2cRevenue)}</div>
+        <div class="ov-sub">Delivered outstanding: ${fmtINR(deliveredToCollect)} • B2B sales: ${fmtINR(b2bRevenue)} • B2C sales: ${fmtINR(b2cRevenue)}</div>
       </div>
       <div class="ov-card ov-pay" onclick="switchTab('mfg_costs')">
         <div class="ov-label">↑ To Pay (Unbilled Label Costs)</div>
@@ -803,9 +811,71 @@ function moneyTotal(bills) {
   return bills.reduce((sum, bill) => sum + Number(bill.grand_total || 0), 0);
 }
 
+function billOutstandingAmount(bill) {
+  return Math.max(0, Number(bill.grand_total || 0) - Number(bill.amount_received || 0));
+}
+
+function formatBillDueIn(bill) {
+  if (!bill.due_date) return "—";
+  const due = new Date(`${bill.due_date}T00:00:00`);
+  if (Number.isNaN(due.getTime())) return "—";
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+  const days = Math.round((due.getTime() - today.getTime()) / 86400000);
+  if (days === 0) return "Due today";
+  if (days > 0) return `${days} day${days === 1 ? "" : "s"}`;
+  return `${Math.abs(days)} day${days === -1 ? "" : "s"} overdue`;
+}
+
 function formatBillDate(value) {
   const date = new Date(`${value}T00:00:00`);
   return Number.isNaN(date.getTime()) ? value : new Intl.DateTimeFormat("en-IN", { day: "2-digit", month: "short", year: "numeric" }).format(date);
+}
+
+function openBillDetail(id) {
+  state.billViewId = Number(id);
+  state.tab = "bill_view";
+  state.navigationExpanded.sales = true;
+  renderApp();
+}
+
+function backToBills() {
+  state.billViewId = null;
+  state.tab = "bills";
+  renderApp();
+}
+
+function renderBillDetail() {
+  const bill = state.bills.find((entry) => Number(entry.id) === Number(state.billViewId));
+  if (!bill) return `<div class="topbar"><h2>Invoice not found</h2><button class="btn btn-outline" onclick="backToBills()">Back to Sales Invoices</button></div>`;
+  const isPaid = String(bill.payment_status || "").toUpperCase() === "PAID";
+  const isDelivered = String(bill.delivery_status || "").toUpperCase() === "DELIVERED";
+  const statusLabel = bill.payment_status === "PARTIAL" ? "Partially Paid" : isPaid ? "Paid" : "Unpaid";
+  return `<div class="bill-detail-page">
+    <div class="bill-detail-header no-print">
+      <button class="btn btn-outline" onclick="backToBills()">← Sales Invoices</button>
+      <div class="bill-detail-heading"><div><small>SALES INVOICE</small><h2>${esc(bill.bill_number)}</h2></div><span class="badge ${isPaid ? "badge-paid" : bill.payment_status === "PARTIAL" ? "badge-partial" : "badge-unpaid"}">${statusLabel}</span></div>
+      <div class="bill-detail-actions">
+        <button class="btn btn-outline" onclick="document.getElementById('tax-inv-view').style.display='block';document.getElementById('paper-slip-view').style.display='none'">Invoice</button>
+        <button class="btn btn-outline" onclick="document.getElementById('tax-inv-view').style.display='none';document.getElementById('paper-slip-view').style.display='block'">Paper Slip</button>
+        <button class="btn btn-outline" onclick="window.print()">Print / Save PDF</button>
+        <button class="btn btn-outline" onclick="copyLink('bill','${esc(bill.public_token)}')">Copy public link</button>
+        ${!isDelivered ? `<button class="btn btn-outline" onclick="openDeliveryModal(${bill.id}, '${esc(bill.bill_number)}')">Confirm delivery</button>` : `<span class="badge badge-delivered">Delivered</span>`}
+        ${!isPaid ? `<button class="btn btn-outline" onclick="openBillPaymentModal(${bill.id})">Record Payment</button>` : ""}
+        <button class="btn btn-primary" onclick="openEditBillModal(${bill.id})">Edit Invoice</button>
+      </div>
+    </div>
+    <div class="bill-detail-layout">
+      <div class="bill-detail-document">${renderPrintableBillHTML(bill, state.settings, true)}</div>
+      <aside class="bill-payment-history no-print"><div class="bill-payment-history-head"><div><small>PAYMENT HISTORY</small><h3>${esc(bill.bill_number)}</h3></div><span class="badge ${isDelivered ? "badge-delivered" : "badge-pending"}">${isDelivered ? "Delivered" : "Pending delivery"}</span></div>
+        <div class="bill-history-stat"><span>Invoice amount</span><strong>${fmtINR(bill.grand_total)}</strong></div>
+        <div class="bill-history-stat"><span>Amount received</span><strong>${fmtINR(bill.amount_received || 0)}</strong></div>
+        <div class="bill-history-total"><span>Balance amount</span><strong>${fmtINR(billOutstandingAmount(bill))}</strong></div>
+        <div class="bill-history-meta"><span>Invoice date</span><strong>${esc(formatBillDate(bill.bill_date))}</strong><span>Due date</span><strong>${esc(bill.due_date ? formatBillDate(bill.due_date) : "—")}</strong><span>Payment mode</span><strong>${esc(bill.payment_mode || "—")}</strong></div>
+        ${!isPaid ? `<button class="btn btn-primary" style="width:100%;justify-content:center;margin-top:14px;" onclick="openBillPaymentModal(${bill.id})">Record Payment</button>` : ""}
+      </aside>
+    </div>
+  </div>`;
 }
 
 function renderBills() {
@@ -820,22 +890,24 @@ function renderBills() {
       const statusClass = b.payment_status === "PAID" ? "badge-paid" : b.payment_status === "PARTIAL" ? "badge-partial" : "badge-unpaid";
       const searchText = [b.bill_number, b.customer_name, b.customer_phone, b.customer_gstin, b.bill_type, b.payment_status, b.delivery_status].join(" ").toLocaleLowerCase();
       return `
-      <tr data-bill-row data-bill-id="${b.id}" data-search="${esc(searchText)}">
+      <tr class="invoice-row-clickable" data-bill-row data-bill-id="${b.id}" data-search="${esc(searchText)}" onclick="handleBillRowClick(event, ${b.id})">
         <td class="select-cell"><input type="checkbox" aria-label="Select invoice ${esc(b.bill_number)}" value="${b.id}" /></td>
         <td class="invoice-date-cell">${esc(formatBillDate(b.bill_date))}</td>
         <td><strong>${esc(b.bill_number)}</strong></td>
         <td><strong>${esc(b.customer_name)}</strong>${b.customer_gstin ? `<br><small class="muted">GSTIN: ${esc(b.customer_gstin)}</small>` : ""}</td>
-        <td class="due-cell">—</td>
-        <td class="invoice-amount"><strong>${fmtINR(b.grand_total)}</strong>${b.payment_status === "UNPAID" ? `<small>${fmtINR(b.grand_total)} due</small>` : ""}</td>
+        <td class="due-cell">${esc(formatBillDueIn(b))}</td>
+        <td class="invoice-amount"><strong>${fmtINR(b.grand_total)}</strong>${b.payment_status !== "PAID" ? `<small>${fmtINR(billOutstandingAmount(b))} due</small>` : ""}</td>
         <td><span class="badge ${statusClass}">${paymentLabel}</span><small class="invoice-delivery ${b.delivery_status === "DELIVERED" ? "text-success" : ""}">${b.delivery_status === "DELIVERED" ? "Delivered" : "Delivery pending"}</small></td>
         <td class="invoice-actions-cell">
           <div class="bill-actions-wrap">
-            <button class="icon-action" aria-label="Actions for ${esc(b.bill_number)}" onclick="toggleBillActions(${b.id})">⋮</button>
+            <button class="icon-action" aria-label="Actions for ${esc(b.bill_number)}" onclick="event.stopPropagation();toggleBillActions(${b.id})">⋮</button>
             <div class="bill-actions-menu" id="bill-actions-${b.id}">
-              <button onclick="window.location.hash='#/view/bill/${esc(b.public_token)}'">View / Print</button>
-              <button onclick="copyLink('bill','${esc(b.public_token)}')">Copy public link</button>
-              ${b.delivery_status !== "DELIVERED" ? `<button onclick="openDeliveryModal(${b.id}, '${esc(b.bill_number)}')">Confirm delivery</button>` : ""}
-              ${b.payment_status !== "PAID" ? `<button onclick="markBillPaid(${b.id})">Mark as paid</button>` : ""}
+              <button onclick="event.stopPropagation();openBillDetail(${b.id})">View Invoice</button>
+              <button onclick="event.stopPropagation();openEditBillModal(${b.id})">Edit Invoice</button>
+              <button onclick="event.stopPropagation();copyLink('bill','${esc(b.public_token)}')">Copy public link</button>
+              ${b.delivery_status !== "DELIVERED" ? `<button onclick="event.stopPropagation();openDeliveryModal(${b.id}, '${esc(b.bill_number)}')">Confirm delivery</button>` : ""}
+              ${b.payment_status !== "PAID" ? `<button onclick="event.stopPropagation();openBillPaymentModal(${b.id})">Record payment</button>` : ""}
+              ${b.payment_status !== "PAID" ? `<button onclick="event.stopPropagation();markBillPaid(${b.id})">Mark as paid</button>` : ""}
             </div>
           </div>
         </td>
@@ -858,7 +930,7 @@ function renderBills() {
       ${statCard("TOTAL", "Total Sales", moneyTotal(base), "stat-total")}
       ${statCard("PAID", "Paid", moneyTotal(paid), "stat-paid")}
       ${statCard("UNPAID", "Unpaid", moneyTotal(unpaid), "stat-unpaid")}
-      ${statCard("PARTIAL", "Partially Paid", moneyTotal(partial), "stat-partial")}
+      ${statCard("PARTIAL", "Partially Paid", partial.reduce((sum, bill) => sum + billOutstandingAmount(bill), 0), "stat-partial")}
     </div>
     <div class="invoice-toolbar">
       <label class="invoice-search"><span aria-hidden="true">⌕</span><input id="bill-search" type="search" placeholder="Search invoice or party" value="${esc(state.billSearch)}" oninput="state.billSearch=this.value;applyBillSearch()" /></label>
@@ -902,6 +974,11 @@ function renderBills() {
 }
 
 let showBillBulkMenu = false;
+function handleBillRowClick(event, id) {
+  if (event.target.closest("button, input, select, textarea, a, label")) return;
+  openBillDetail(id);
+}
+
 function toggleBillActions(id) {
   document.querySelectorAll(".bill-actions-menu.open").forEach((el) => { if (el.id !== `bill-actions-${id}`) el.classList.remove("open"); });
   document.getElementById(`bill-actions-${id}`)?.classList.toggle("open");
@@ -971,6 +1048,42 @@ async function markBillPaid(id) {
   renderApp();
 }
 
+function openBillPaymentModal(id) {
+  const bill = state.bills.find((entry) => Number(entry.id) === Number(id));
+  if (!bill) { toast("Invoice not found", true); return; }
+  const outstanding = billOutstandingAmount(bill);
+  openModal(`Record Payment — ${bill.bill_number}`, `<form id="bill-payment-form" onsubmit="submitBillPayment(event, ${bill.id})">
+    <div class="field"><label>Amount received now</label><input id="bill-payment-amount" type="number" min="0.01" max="${outstanding.toFixed(2)}" step="0.01" required value="${outstanding.toFixed(2)}" /></div>
+    <div class="field"><label>Payment mode</label><select id="bill-payment-mode"><option>Cash</option><option>UPI</option><option>Bank Transfer</option><option>Card</option><option>Cheque</option></select></div>
+    <div class="bill-payment-preview"><span>Invoice amount <strong>${fmtINR(bill.grand_total)}</strong></span><span>Previously received <strong>${fmtINR(bill.amount_received || 0)}</strong></span><span>Balance after this payment <strong id="bill-payment-balance">${fmtINR(0)}</strong></span></div>
+    <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:14px;"><button type="button" class="btn btn-outline" onclick="closeModal()">Cancel</button><button class="btn btn-primary" type="submit">Save Payment</button></div>
+  </form>`);
+  const amountInput = document.getElementById("bill-payment-amount");
+  amountInput?.addEventListener("input", () => {
+    const totalReceived = Number(bill.amount_received || 0) + Math.max(0, Number(amountInput.value || 0));
+    const balance = document.getElementById("bill-payment-balance");
+    if (balance) balance.textContent = fmtINR(Math.max(0, Number(bill.grand_total || 0) - totalReceived));
+  });
+}
+
+async function submitBillPayment(event, id) {
+  event.preventDefault();
+  const bill = state.bills.find((entry) => Number(entry.id) === Number(id));
+  if (!bill) { toast("Invoice not found", true); return; }
+  const payment = Number(document.getElementById("bill-payment-amount").value || 0);
+  const amountReceived = Math.min(Number(bill.grand_total || 0), Number(bill.amount_received || 0) + payment);
+  if (payment <= 0 || payment > billOutstandingAmount(bill)) { toast("Enter an amount within the outstanding balance.", true); return; }
+  const paymentStatus = amountReceived >= Number(bill.grand_total || 0) ? "PAID" : "PARTIAL";
+  try {
+    await api(`/api/bills/${id}/payment`, { method: "PUT", body: JSON.stringify({ payment_status: paymentStatus, amount_received: amountReceived, payment_mode: document.getElementById("bill-payment-mode").value }) });
+    closeModal();
+    await loadAll();
+    if (state.tab === "bill_view") state.billViewId = Number(id);
+    renderApp();
+    toast("Payment recorded.");
+  } catch (err) { toast(err.message, true); }
+}
+
 function openDeliveryModal(billId, billNumber) {
   openModal(
     `Confirm Delivery — ${billNumber}`,
@@ -1008,70 +1121,276 @@ async function submitDelivery(e, billId, method) {
 
 /* ---------------- Create Bill Modal (with On-the-Fly Stock Add) ---------------- */
 let draftBillItems = [];
+let draftBillForm = {};
+let createBillPreview = false;
+let editingBillId = null;
 
 function openCreateBillModal(billType) {
-  draftBillItems = [{ product_id: state.products[0]?.id || "", qty: 1 }];
+  editingBillId = null;
+  draftBillItems = [];
+  createBillPreview = false;
+  const now = new Date();
+  const date = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+  draftBillForm = {
+    bill_type: billType,
+    customer_id: "",
+    customer_name: "",
+    customer_phone: "",
+    customer_gstin: "",
+    customer_state: state.settings.business_state || "Haryana",
+    customer_address: "",
+    bill_date: date,
+    due_date: "",
+    delivery_cost: 0,
+    label_printing_cost: 0,
+    discount_amount: 0,
+    amount_received: 0,
+    payment_mode: "Cash",
+    notes: "",
+    mark_fully_paid: false,
+  };
   renderCreateBillModal(billType);
 }
 
+function openEditBillModal(id) {
+  const bill = state.bills.find((entry) => Number(entry.id) === Number(id));
+  if (!bill) { toast("Invoice not found", true); return; }
+  editingBillId = Number(id);
+  createBillPreview = false;
+  draftBillForm = {
+    bill_type: bill.bill_type,
+    customer_id: bill.customer_id ? String(bill.customer_id) : "",
+    customer_name: bill.customer_name || "",
+    customer_phone: bill.customer_phone || "",
+    customer_gstin: bill.customer_gstin || "",
+    customer_state: bill.customer_state || state.settings.business_state || "Haryana",
+    customer_address: bill.customer_address || "",
+    bill_date: bill.bill_date || "",
+    due_date: bill.due_date || "",
+    delivery_cost: Number(bill.delivery_cost || 0),
+    label_printing_cost: Number(bill.label_printing_cost || 0),
+    discount_amount: Number(bill.discount_amount || 0),
+    amount_received: Number(bill.amount_received || (bill.payment_status === "PAID" ? bill.grand_total : 0)),
+    payment_mode: bill.payment_mode || "Cash",
+    notes: bill.notes || "",
+    mark_fully_paid: bill.payment_status === "PAID",
+  };
+  draftBillItems = (bill.items || []).map((item) => ({
+    product_id: item.product_id || "",
+    sku: item.sku || "",
+    item_name: item.item_name || "",
+    hsn_code: item.hsn_code || "",
+    unit: item.unit || "Unit",
+    qty: Number(item.qty || 1),
+    unit_price: Number(item.unit_price || 0),
+    gst_rate: Number(item.gst_rate || 0),
+  }));
+  renderCreateBillModal(bill.bill_type);
+}
+
+function updateBillDraft(key, value) {
+  draftBillForm[key] = value;
+  if (key !== "amount_received" && key !== "mark_fully_paid") draftBillForm.mark_fully_paid = false;
+  refreshBillSummary();
+}
+
+function selectBillCustomer(customerId) {
+  const customer = state.customers.find((item) => String(item.id) === String(customerId));
+  if (!customer) {
+    draftBillForm.customer_id = "";
+    refreshBillSummary();
+    return;
+  }
+  Object.assign(draftBillForm, {
+    customer_id: String(customer.id),
+    customer_name: customer.company_name || customer.name,
+    customer_phone: customer.phone || "",
+    customer_gstin: customer.gstin || "",
+    customer_state: customer.state || state.settings.business_state || "Haryana",
+    customer_address: customer.address || "",
+  });
+  renderCreateBillModal(draftBillForm.bill_type);
+}
+
+function updateDraftBillItem(index, key, value) {
+  const item = draftBillItems[index];
+  if (!item) return;
+  if (key === "product_id") {
+    const product = state.products.find((entry) => String(entry.id) === String(value));
+    item.product_id = value;
+    if (product) Object.assign(item, { sku: product.sku, item_name: product.name, hsn_code: product.hsn_code, unit: product.unit, gst_rate: Number(product.gst_rate || 0), unit_price: Number(draftBillForm.bill_type === "B2B" ? product.b2b_price : product.b2c_price) });
+  } else if (key === "qty") item.qty = Math.max(1, parseInt(value || 1, 10));
+  else item[key] = Number(value || 0);
+  refreshBillSummary();
+  const product = state.products.find((entry) => String(entry.id) === String(item.product_id));
+  const lineTotal = document.getElementById(`invoice-line-total-${index}`);
+  if (lineTotal) lineTotal.textContent = fmtINR(Number(item.qty || 0) * Number(item.unit_price || 0) * (1 + Number(product?.gst_rate || 0) / 100));
+}
+
+function addBillDraftItem(productId) {
+  const product = state.products.find((entry) => String(entry.id) === String(productId));
+  if (!product) return;
+  const existing = draftBillItems.find((entry) => String(entry.product_id) === String(product.id));
+  if (existing) existing.qty = Number(existing.qty || 1) + 1;
+  else draftBillItems.push({ product_id: product.id, sku: product.sku, item_name: product.name, hsn_code: product.hsn_code, unit: product.unit, gst_rate: Number(product.gst_rate || 0), qty: 1, unit_price: Number(draftBillForm.bill_type === "B2B" ? product.b2b_price : product.b2c_price) });
+  closeBillItemPicker();
+  renderCreateBillModal(draftBillForm.bill_type);
+}
+
+function openBillItemPicker() {
+  const picker = document.getElementById("bill-item-picker");
+  if (!picker) return;
+  picker.classList.add("open");
+  const search = document.getElementById("bill-item-search");
+  if (search) { search.value = ""; search.focus(); }
+  renderBillItemPickerRows();
+}
+
+function closeBillItemPicker() {
+  document.getElementById("bill-item-picker")?.classList.remove("open");
+}
+
+function renderBillItemPickerRows() {
+  const list = document.getElementById("bill-item-list");
+  if (!list) return;
+  const query = (document.getElementById("bill-item-search")?.value || "").trim().toLocaleLowerCase();
+  const rows = state.products.filter((product) => [product.sku, product.name, product.hsn_code, product.category].join(" ").toLocaleLowerCase().includes(query));
+  list.innerHTML = rows.map((product) => {
+    const price = draftBillForm.bill_type === "B2B" ? product.b2b_price : product.b2c_price;
+    return `<div class="invoice-picker-row"><div><strong>${esc(product.name)}</strong><small>${esc(product.sku)} · HSN ${esc(product.hsn_code || "—")}</small></div><span>${product.available_qty} ${esc(product.unit || "units")}</span><strong>${fmtINR(price)}</strong><button type="button" class="btn btn-sm btn-outline" onclick="addBillDraftItem(${product.id})">+ Add</button></div>`;
+  }).join("") || `<div class="invoice-picker-empty">No matching items.</div>`;
+}
+
+function getDraftBillTotals() {
+  const subtotal = draftBillItems.reduce((sum, item) => sum + Number(item.qty || 0) * Number(item.unit_price || 0), 0);
+  const tax = draftBillItems.reduce((sum, item) => {
+    const product = state.products.find((entry) => String(entry.id) === String(item.product_id));
+    return sum + Number(item.qty || 0) * Number(item.unit_price || 0) * Number(product?.gst_rate ?? item.gst_rate ?? 0) / 100;
+  }, 0);
+  const discount = Number(draftBillForm.discount_amount || 0);
+  const delivery = Number(draftBillForm.delivery_cost || 0);
+  const labelCost = Number(draftBillForm.label_printing_cost || 0);
+  return { subtotal, tax, discount, delivery, labelCost, total: Math.max(0, subtotal + tax + delivery + labelCost - discount) };
+}
+
+function refreshBillSummary() {
+  const totals = getDraftBillTotals();
+  const total = document.getElementById("invoice-grand-total");
+  const tax = document.getElementById("invoice-tax-total");
+  const subtotal = document.getElementById("invoice-subtotal");
+  const balance = document.getElementById("invoice-balance");
+  const received = document.getElementById("b-amount-received");
+  const receivedTotal = document.getElementById("invoice-received-total");
+  if (total) total.textContent = fmtINR(totals.total);
+  if (tax) tax.textContent = fmtINR(totals.tax);
+  if (subtotal) subtotal.textContent = fmtINR(totals.subtotal);
+  if (draftBillForm.mark_fully_paid && received) received.value = totals.total.toFixed(2);
+  const receivedAmount = Number(received?.value ?? draftBillForm.amount_received ?? 0);
+  if (receivedTotal) receivedTotal.textContent = fmtINR(receivedAmount);
+  if (balance) balance.textContent = fmtINR(Math.max(0, totals.total - receivedAmount));
+}
+
+function renderBillItemRows() {
+  const body = document.getElementById("invoice-item-rows");
+  if (!body) return;
+  const type = draftBillForm.bill_type;
+  body.innerHTML = draftBillItems.map((item, index) => {
+    const product = state.products.find((entry) => String(entry.id) === String(item.product_id));
+    const tax = Number(product?.gst_rate ?? item.gst_rate ?? 0);
+    const lineTotal = Number(item.qty || 0) * Number(item.unit_price || 0) * (1 + tax / 100);
+    return `<tr>
+      <td>${index + 1}</td>
+      <td><strong>${esc(product?.name || item.item_name || "Item")}</strong><small>${esc(product?.sku || item.sku || "")}</small></td>
+      <td>${esc(product?.hsn_code || item.hsn_code || "—")}</td>
+      <td>${product?.available_qty ?? "—"} ${esc(product?.unit || item.unit || "")}</td>
+      <td><input aria-label="Quantity for item ${index + 1}" type="number" min="1" value="${Number(item.qty || 1)}" oninput="updateDraftBillItem(${index}, 'qty', this.value)" /></td>
+      <td><input aria-label="Price for item ${index + 1}" type="number" min="0" step="0.01" value="${Number(item.unit_price || 0)}" oninput="updateDraftBillItem(${index}, 'unit_price', this.value)" /></td>
+      <td>${tax}%</td>
+      <td class="num" id="invoice-line-total-${index}">${fmtINR(lineTotal)}</td>
+      <td><button class="icon-action" type="button" aria-label="Remove ${esc(product?.name || item.item_name || "item")}" onclick="draftBillItems.splice(${index},1);renderCreateBillModal('${type}')">×</button></td>
+    </tr>`;
+  }).join("") || `<tr><td colspan="9" class="invoice-empty">Add an item to start this invoice.</td></tr>`;
+  const subtotal = document.getElementById("invoice-subtotal");
+  if (subtotal) subtotal.textContent = fmtINR(getDraftBillTotals().subtotal);
+}
+
+function renderBillPreview() {
+  const totals = getDraftBillTotals();
+  return `<div class="invoice-preview-paper">
+    <div class="invoice-preview-head"><div><small>TAX INVOICE</small><h2>${esc(state.settings.business_name || "Vanya Traders")}</h2><p>${esc(state.settings.business_address || "")}</p></div><div><strong>Sales Invoice</strong><p>${esc(draftBillForm.bill_date || "")}</p></div></div>
+    <div class="invoice-preview-party"><small>BILL TO</small><strong>${esc(draftBillForm.customer_name || "Customer name")}</strong><span>${esc(draftBillForm.customer_address || "")}</span>${draftBillForm.customer_gstin ? `<span>GSTIN: ${esc(draftBillForm.customer_gstin)}</span>` : ""}</div>
+    <table><thead><tr><th>Item</th><th>HSN</th><th>Qty</th><th>Price</th><th class="num">Amount</th></tr></thead><tbody>${draftBillItems.map((item) => { const product = state.products.find((entry) => String(entry.id) === String(item.product_id)); return `<tr><td>${esc(product?.name || "Item")}</td><td>${esc(product?.hsn_code || "—")}</td><td>${Number(item.qty || 0)}</td><td>${fmtINR(item.unit_price)}</td><td class="num">${fmtINR(Number(item.qty || 0) * Number(item.unit_price || 0))}</td></tr>`; }).join("") || `<tr><td colspan="5">No items added</td></tr>`}</tbody></table>
+    <div class="invoice-preview-total"><span>Subtotal</span><strong>${fmtINR(totals.subtotal)}</strong><span>Tax</span><strong>${fmtINR(totals.tax)}</strong><span>Delivery &amp; label costs</span><strong>${fmtINR(totals.delivery + totals.labelCost)}</strong><span>Discount</span><strong>− ${fmtINR(totals.discount)}</strong><span class="total">Total</span><strong class="total">${fmtINR(totals.total)}</strong></div>
+    ${draftBillForm.notes ? `<div class="invoice-preview-notes"><strong>Notes</strong><p>${esc(draftBillForm.notes)}</p></div>` : ""}
+  </div>`;
+}
+
 function renderCreateBillModal(billType) {
-  const prodOpts = (selectedId) =>
-    state.products
-      .map((p) => {
-        const price = billType === "B2B" ? p.b2b_price : p.b2c_price;
-        return `<option value="${p.id}" ${String(p.id) === String(selectedId) ? "selected" : ""}>${esc(p.sku)} — ${esc(p.name)} (Avail: ${p.available_qty}, ₹${price})</option>`;
-      })
-      .join("");
-
-  const custOpts = state.customers
-    .filter((c) => c.customer_type === billType)
-    .map((c) => `<option value="${c.id}">${esc(c.company_name || c.name)} ${c.gstin ? "(" + esc(c.gstin) + ")" : ""}</option>`)
-    .join("");
-
-  const itemRows = draftBillItems
-    .map(
-      (it, idx) => `
-      <div style="display:grid;grid-template-columns:2fr 80px auto auto;gap:8px;align-items:center;margin-bottom:8px;">
-        <select onchange="draftBillItems[${idx}].product_id=this.value">${prodOpts(it.product_id)}</select>
-        <input type="number" min="1" value="${it.qty}" onchange="draftBillItems[${idx}].qty=parseInt(this.value||1)" />
-        <button type="button" class="btn btn-sm btn-outline" title="Add stock on the fly if out of stock" onclick="quickAddStockOnFly(${idx})">+ Stock</button>
-        <button type="button" class="btn btn-sm btn-danger" onclick="draftBillItems.splice(${idx},1);renderCreateBillModal('${billType}')">×</button>
-      </div>`
-    )
-    .join("");
-
-  openModal(
-    `Create ${billType} Invoice`,
-    `<form onsubmit="submitBill(event, '${billType}')">
-       <div class="form-grid">
-         <div class="field">
-           <label>Saved ${billType} Customer (Optional)</label>
-           <select onchange="fillCustomerForBill(this.value)"><option value="">-- Walk-in / Custom --</option>${custOpts}</select>
-         </div>
-         <div class="field"><label>Customer / Business Name *</label><input id="b-cname" required /></div>
-         <div class="field"><label>Phone</label><input id="b-cphone" /></div>
-         <div class="field"><label>GSTIN (Leave blank if none)</label><input id="b-cgstin" placeholder="Optional" /></div>
-         <div class="field"><label>State</label><input id="b-cstate" value="Haryana" /></div>
-         <div class="field"><label>Address</label><input id="b-caddr" /></div>
-       </div>
-       <div style="display:flex;justify-content:space-between;align-items:center;margin:12px 0 8px;">
-         <strong>Line Items</strong>
-         <div style="display:flex;gap:6px;">
-           <button type="button" class="btn btn-sm btn-outline" onclick="openAddSkuModal(true, '${billType}')">+ New SKU on the Fly</button>
-           <button type="button" class="btn btn-sm btn-outline" onclick="draftBillItems.push({product_id:state.products[0]?.id||'',qty:1});renderCreateBillModal('${billType}')">+ Add Row</button>
-         </div>
-       </div>
-       ${itemRows}
-       <div class="form-grid" style="margin-top:12px;">
-         <div class="field"><label>Delivery Cost (₹)</label><input id="b-deliv" type="number" step="0.01" value="0" /></div>
-         <div class="field"><label>One-Time Label Printing Cost (₹)</label><input id="b-label" type="number" step="0.01" value="0" /></div>
-         <div class="field"><label>Discount (₹)</label><input id="b-disc" type="number" step="0.01" value="0" /></div>
-         <div class="field"><label>Payment Status</label><select id="b-pstat"><option value="UNPAID">UNPAID</option><option value="PAID">PAID</option><option value="PARTIAL">PARTIAL</option></select></div>
-       </div>
-       <div class="field"><label>Notes</label><input id="b-notes" placeholder="Optional invoice notes" /></div>
-       <button class="btn btn-primary" type="submit">Generate ${billType} Bill &amp; Update Stock</button>
-     </form>`
-  );
+  const customers = state.customers.filter((customer) => customer.customer_type === billType);
+  const customerOptions = customers.map((customer) => `<option value="${customer.id}" ${String(draftBillForm.customer_id) === String(customer.id) ? "selected" : ""}>${esc(customer.company_name || customer.name)}</option>`).join("");
+  const previewClass = createBillPreview ? "preview-mode" : "";
+  const itemTotal = draftBillItems.length;
+  const itemPickerRows = "";
+  const editing = Boolean(editingBillId);
+  const invoiceHeading = editing ? "Edit Sales Invoice" : "Create Sales Invoice";
+  document.getElementById("modal-root").innerHTML = `
+    <div class="invoice-editor-screen ${previewClass}">
+      <form id="invoice-edit-form" onsubmit="submitBill(event, '${billType}')">
+        <header class="invoice-editor-header">
+          <button type="button" class="btn btn-outline" onclick="closeModal()">← Exit</button>
+          <div class="invoice-editor-title"><strong>${invoiceHeading}</strong><span class="badge ${billType === "B2B" ? "badge-b2b" : "badge-b2c"}">${billType}</span></div>
+          <div class="invoice-editor-mode"><button type="button" class="${!createBillPreview ? "active" : ""}" onclick="createBillPreview=false;renderCreateBillModal('${billType}')">Edit Mode</button><button type="button" class="${createBillPreview ? "active" : ""}" onclick="createBillPreview=true;renderCreateBillModal('${billType}')">Preview Mode</button></div>
+          <div class="invoice-editor-actions">${editing ? "" : `<button type="button" class="btn btn-outline" onclick="submitBill(null, '${billType}', true)">Save &amp; New</button>`}<button type="submit" class="btn btn-primary">${editing ? "Update Invoice" : "Save Invoice"}</button></div>
+        </header>
+        <div class="invoice-editor-body">
+          <aside class="invoice-editor-rail">
+            <div class="invoice-rail-card"><span class="invoice-rail-icon">↗</span><strong>Share and deliver</strong><p>Every saved invoice gets a public link for viewing, downloading, and delivery confirmation.</p></div>
+            <div class="invoice-rail-card"><span class="invoice-rail-icon">▣</span><strong>Live inventory</strong><p>Stock availability is checked when you save. You can add stock on the fly from an item row.</p></div>
+            <div class="invoice-rail-tip"><strong>Invoice checklist</strong><span>Choose a customer</span><span>Add one or more items</span><span>Review the total and payment</span></div>
+          </aside>
+          <main class="invoice-editor-main">
+            ${createBillPreview ? renderBillPreview() : `
+              <div class="invoice-editor-banner"><strong>Invoice delivery link</strong><span>Customers can open the public link without signing in. You can mark delivery from the link.</span></div>
+              <section class="invoice-editor-card invoice-party-details">
+                <div class="invoice-section-heading"><div><small>01 · CUSTOMER</small><h2>Bill To</h2></div><button type="button" class="btn btn-sm btn-outline" onclick="openAddCustomerModal()">+ Add Party</button></div>
+                <div class="invoice-party-grid">
+                  <div class="field invoice-customer-pick"><label>Saved ${billType} customer</label><select onchange="selectBillCustomer(this.value)"><option value="">Walk-in / custom customer</option>${customerOptions}</select></div>
+                  <div class="field"><label>Customer / Business Name *</label><input id="b-cname" required value="${esc(draftBillForm.customer_name)}" oninput="updateBillDraft('customer_name', this.value)" /></div>
+                  <div class="field"><label>Phone</label><input id="b-cphone" value="${esc(draftBillForm.customer_phone)}" oninput="updateBillDraft('customer_phone', this.value)" /></div>
+                  <div class="field"><label>GSTIN</label><input id="b-cgstin" value="${esc(draftBillForm.customer_gstin)}" oninput="updateBillDraft('customer_gstin', this.value)" /></div>
+                  <div class="field"><label>State</label><input id="b-cstate" value="${esc(draftBillForm.customer_state)}" oninput="updateBillDraft('customer_state', this.value)" /></div>
+                  <div class="field"><label>Billing address</label><input id="b-caddr" value="${esc(draftBillForm.customer_address)}" oninput="updateBillDraft('customer_address', this.value)" /></div>
+                </div>
+              </section>
+              <section class="invoice-editor-card invoice-details-card">
+                <div class="invoice-section-heading"><div><small>02 · DOCUMENT</small><h2>Invoice Details</h2></div><span class="invoice-number-note">${editing ? "Editing existing invoice" : "Invoice number is assigned on save"}</span></div>
+                <div class="invoice-details-grid"><div class="field"><label>Invoice date</label><input id="b-date" type="date" value="${esc(draftBillForm.bill_date)}" onchange="updateBillDraft('bill_date', this.value)" /></div><div class="field"><label>Due date</label><input id="b-due" type="date" value="${esc(draftBillForm.due_date)}" onchange="updateBillDraft('due_date', this.value)" /></div></div>
+              </section>
+              <section class="invoice-editor-card invoice-items-card">
+                <div class="invoice-section-heading"><div><small>03 · PRODUCTS</small><h2>Items</h2></div><div class="invoice-item-actions"><button type="button" class="btn btn-outline" onclick="openAddSkuModal(true, '${billType}')">+ New SKU</button><button type="button" class="btn btn-primary" onclick="openBillItemPicker()">+ Add Item</button></div></div>
+                <div class="table-wrap"><table class="invoice-editor-items"><thead><tr><th>No.</th><th>Item</th><th>HSN</th><th>Available</th><th>Qty</th><th>Price / Item</th><th>Tax</th><th class="num">Amount</th><th></th></tr></thead><tbody id="invoice-item-rows">${itemPickerRows}</tbody></table></div>
+                <div class="invoice-item-footer"><button type="button" class="btn btn-sm btn-outline" onclick="openBillItemPicker()">+ Add another item</button><span>${itemTotal} item${itemTotal === 1 ? "" : "s"}</span></div>
+              </section>
+              <section class="invoice-editor-lower">
+                <div class="invoice-editor-card invoice-notes-card"><div class="invoice-section-heading"><div><small>04 · OPTIONAL</small><h2>Notes</h2></div></div><textarea id="b-notes" rows="4" placeholder="Add a note for this customer" oninput="updateBillDraft('notes', this.value)">${esc(draftBillForm.notes)}</textarea><div class="invoice-support-links"><span>Public invoice view and delivery confirmation are included after saving.</span></div></div>
+                <aside class="invoice-editor-card invoice-summary-card">
+                  <div class="invoice-section-heading"><div><small>05 · TOTALS</small><h2>Payment Summary</h2></div></div>
+                  <div class="invoice-cost-fields"><label>Delivery cost <span>₹</span><input type="number" min="0" step="0.01" value="${Number(draftBillForm.delivery_cost || 0)}" oninput="updateBillDraft('delivery_cost', this.value)" /></label><label>Label printing cost <span>₹</span><input type="number" min="0" step="0.01" value="${Number(draftBillForm.label_printing_cost || 0)}" oninput="updateBillDraft('label_printing_cost', this.value)" /></label><label>Discount <span>₹</span><input type="number" min="0" step="0.01" value="${Number(draftBillForm.discount_amount || 0)}" oninput="updateBillDraft('discount_amount', this.value)" /></label></div>
+                  <div class="invoice-total-row"><span>Subtotal</span><strong id="invoice-subtotal">₹0.00</strong></div><div class="invoice-total-row"><span>Tax</span><strong id="invoice-tax-total">₹0.00</strong></div><div class="invoice-total-row invoice-grand-row"><span>Total Amount</span><strong id="invoice-grand-total">₹0.00</strong></div>
+                  <label class="invoice-payment-label">Amount received</label><div class="invoice-payment-row"><span>₹</span><input id="b-amount-received" type="number" min="0" step="0.01" value="${Number(draftBillForm.amount_received || 0)}" oninput="updateBillDraft('amount_received', this.value)" /><select id="b-payment-mode" onchange="updateBillDraft('payment_mode', this.value)"><option ${draftBillForm.payment_mode === "Cash" ? "selected" : ""}>Cash</option><option ${draftBillForm.payment_mode === "UPI" ? "selected" : ""}>UPI</option><option ${draftBillForm.payment_mode === "Bank Transfer" ? "selected" : ""}>Bank Transfer</option><option ${draftBillForm.payment_mode === "Card" ? "selected" : ""}>Card</option><option ${draftBillForm.payment_mode === "Cheque" ? "selected" : ""}>Cheque</option></select></div>
+                  <div class="invoice-payment-tools"><label><input type="checkbox" ${draftBillForm.mark_fully_paid ? "checked" : ""} onchange="draftBillForm.mark_fully_paid=this.checked;if(this.checked)document.getElementById('b-amount-received').value=getDraftBillTotals().total.toFixed(2);else document.getElementById('b-amount-received').value='0';draftBillForm.amount_received=document.getElementById('b-amount-received').value;refreshBillSummary()" /> Mark as fully paid</label></div>
+                  <div class="invoice-total-row invoice-balance-row"><span>Balance Amount</span><strong id="invoice-balance">₹0.00</strong></div>
+                </aside>
+              </section>`}
+          </main>
+        </div>
+      </form>
+      <div class="invoice-item-picker" id="bill-item-picker"><div class="invoice-item-picker-dialog"><div class="invoice-picker-header"><div><small>PRODUCT CATALOG</small><h2>Add Items to Invoice</h2></div><button type="button" class="icon-action" aria-label="Close item picker" onclick="closeBillItemPicker()">×</button></div><div class="invoice-picker-tools"><input id="bill-item-search" type="search" placeholder="Search item, SKU, HSN or category" oninput="renderBillItemPickerRows()" /><button type="button" class="btn btn-outline" onclick="closeBillItemPicker()">Done</button></div><div class="invoice-picker-list" id="bill-item-list"></div></div></div>
+    </div>`;
+  if (!createBillPreview) {
+    renderBillItemRows();
+    refreshBillSummary();
+  }
 }
 
 function fillCustomerForBill(cid) {
@@ -1097,7 +1416,7 @@ async function quickAddStockOnFly(rowIdx) {
     toast(`Added ${delta} units to ${prod.sku}`);
     const p = await api("/api/products");
     state.products = p.products;
-    // Refresh dropdowns in modal
+    // Refresh available quantities in the invoice editor.
     const selects = document.querySelectorAll(".modal select[onchange*='product_id']");
     selects.forEach((sel, i) => {
       const cur = draftBillItems[i]?.product_id;
@@ -1105,49 +1424,75 @@ async function quickAddStockOnFly(rowIdx) {
         .map((pr) => `<option value="${pr.id}" ${String(pr.id) === String(cur) ? "selected" : ""}>${esc(pr.sku)} — ${esc(pr.name)} (Avail: ${pr.available_qty})</option>`)
         .join("");
     });
+    if (document.getElementById("invoice-edit-form")) renderCreateBillModal(draftBillForm.bill_type);
   } catch (err) {
     toast(err.message, true);
   }
 }
 
-async function submitBill(e, billType) {
-  e.preventDefault();
+async function submitBill(e, billType, saveAndNew = false) {
+  e?.preventDefault();
   try {
     const items = draftBillItems.map((it) => {
       const p = state.products.find((x) => String(x.id) === String(it.product_id));
-      const price = billType === "B2B" ? p.b2b_price : p.b2c_price;
+      if (!p && !it.item_name) throw new Error("Choose an item for every invoice row.");
+      const price = Number(it.unit_price ?? (billType === "B2B" ? p?.b2b_price : p?.b2c_price) ?? 0);
       return {
-        product_id: p.id,
-        sku: p.sku,
-        item_name: p.name,
-        hsn_code: p.hsn_code,
-        unit: p.unit,
+        product_id: p?.id || it.product_id || null,
+        sku: p?.sku || it.sku || "",
+        item_name: p?.name || it.item_name || "",
+        hsn_code: p?.hsn_code || it.hsn_code || "",
+        unit: p?.unit || it.unit || "Unit",
         qty: it.qty,
         unit_price: price,
-        gst_rate: p.gst_rate,
+        gst_rate: Number(p?.gst_rate ?? it.gst_rate ?? 0),
       };
     });
-    const res = await api("/api/bills", {
-      method: "POST",
+    if (!items.length) throw new Error("Add at least one item before saving the invoice.");
+    if (!String(draftBillForm.customer_name || "").trim()) throw new Error("Enter a customer name before saving the invoice.");
+    const total = getDraftBillTotals().total;
+    const amountReceived = Math.min(total, Math.max(0, Number(draftBillForm.amount_received || 0)));
+    const paymentStatus = amountReceived >= total && total > 0 ? "PAID" : amountReceived > 0 ? "PARTIAL" : "UNPAID";
+    const isEditing = Boolean(editingBillId);
+    const editId = editingBillId;
+    const res = await api(isEditing ? `/api/bills/${editId}` : "/api/bills", {
+      method: isEditing ? "PUT" : "POST",
       body: JSON.stringify({
         bill_type: billType,
-        customer_name: document.getElementById("b-cname").value,
-        customer_phone: document.getElementById("b-cphone").value,
-        customer_gstin: document.getElementById("b-cgstin").value,
-        customer_state: document.getElementById("b-cstate").value,
-        customer_address: document.getElementById("b-caddr").value,
-        delivery_cost: parseFloat(document.getElementById("b-deliv").value || 0),
-        label_printing_cost: parseFloat(document.getElementById("b-label").value || 0),
-        discount_amount: parseFloat(document.getElementById("b-disc").value || 0),
-        payment_status: document.getElementById("b-pstat").value,
-        notes: document.getElementById("b-notes").value,
+        customer_id: draftBillForm.customer_id || null,
+        customer_name: draftBillForm.customer_name,
+        customer_phone: draftBillForm.customer_phone,
+        customer_gstin: draftBillForm.customer_gstin,
+        customer_state: draftBillForm.customer_state,
+        customer_address: draftBillForm.customer_address,
+        bill_date: draftBillForm.bill_date,
+        due_date: draftBillForm.due_date,
+        delivery_cost: parseFloat(draftBillForm.delivery_cost || 0),
+        label_printing_cost: parseFloat(draftBillForm.label_printing_cost || 0),
+        discount_amount: parseFloat(draftBillForm.discount_amount || 0),
+        amount_received: amountReceived,
+        payment_status: paymentStatus,
+        payment_mode: draftBillForm.payment_mode || "Cash",
+        notes: draftBillForm.notes,
         items,
       }),
     });
-    closeModal();
-    toast(`Bill ${res.bill_number} created! Stock updated.`);
     await loadAll();
-    renderApp();
+    if (isEditing) {
+      editingBillId = null;
+      closeModal();
+      state.billViewId = editId;
+      state.tab = "bill_view";
+      renderApp();
+      toast(`Invoice ${res.bill_number} updated.`);
+    } else if (saveAndNew) {
+      openCreateBillModal(billType);
+      toast(`Bill ${res.bill_number} created. Start the next invoice.`);
+    } else {
+      closeModal();
+      toast(`Bill ${res.bill_number} created! Stock updated.`);
+      renderApp();
+    }
   } catch (err) {
     toast(err.message, true);
   }
