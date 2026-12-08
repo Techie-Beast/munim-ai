@@ -153,6 +153,7 @@ function renderPrintableBillHTML(bill, biz) {
       <div class="no-print" style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;gap:8px;flex-wrap:wrap;">
         <button class="btn btn-outline" onclick="window.location.hash=''; init();">Back to App</button>
         <div style="display:flex;gap:8px;">
+          ${bill.delivery_status !== "DELIVERED" ? `<button class="btn btn-success" onclick="confirmDeliveryFromPublic('${esc(bill.public_token)}')">Mark as Delivered</button>` : `<span class="badge badge-delivered" style="align-self:center;padding:7px 10px;">Delivery Confirmed</span>`}
           <button class="btn btn-outline" onclick="document.getElementById('tax-inv-view').style.display='block';document.getElementById('paper-slip-view').style.display='none';">Tax Invoice View</button>
           <button class="btn btn-outline" onclick="document.getElementById('tax-inv-view').style.display='none';document.getElementById('paper-slip-view').style.display='block';">Paper Delivery Slip</button>
           <button class="btn btn-primary" onclick="window.print()">Print / Save PDF</button>
@@ -193,7 +194,7 @@ function renderPrintableBillHTML(bill, biz) {
             <div>Delivery: <strong>${esc(bill.delivery_status)}</strong></div>
             ${bill.delivery_status === "DELIVERED"
               ? `<small>Confirmed via ${esc(bill.delivery_confirmation_method)}</small>`
-              : `<small>Delivery OTP: <strong>${esc(bill.delivery_otp)}</strong></small>`}
+              : `<small>Awaiting customer confirmation</small>`}
           </div>
         </div>
 
@@ -480,23 +481,24 @@ function renderApp() {
 
   let navHTML = "";
   if (isAdmin) {
+    const navIcon = (glyph) => `<span class="nav-icon" aria-hidden="true">${glyph}</span>`;
     const sections = [
       {
         title: "GENERAL",
         items: [
-          ["dashboard", "Dashboard", 0],
-          ["customers", "Parties & Logins", 0],
-          ["inventory", "Items & Stock", 0],
-          ["bills", "Sales (B2B & B2C)", 0],
-          ["quotations", "Quotations", 0],
-          ["reports", "Reports", 0],
+          ["dashboard", "Dashboard", "▦", 0],
+          ["customers", "Parties", "♙", 0],
+          ["inventory", "Items", "◇", 0],
+          ["bills", "Sales Invoices", "▤", 0],
+          ["quotations", "Quotations", "▧", 0],
+          ["reports", "Reports", "▥", 0],
         ],
       },
       {
-        title: "ENHANCED TOOLS",
+        title: "BUSINESS TOOLS",
         items: [
-          ["orders", "Client Orders", pendingCount],
-          ["mfg_costs", "Label Printing Costs", 0],
+          ["orders", "Client Orders", "♧", pendingCount],
+          ["mfg_costs", "Label Printing Costs", "◷", 0],
         ],
       },
     ];
@@ -506,20 +508,18 @@ function renderApp() {
           `<div class="nav-section">${sec.title}</div>` +
           sec.items
             .map(
-              ([id, label, badge]) =>
-                `<button class="nav-btn ${state.tab === id ? "active" : ""}" onclick="switchTab('${id}')"><span>${esc(label)}</span>${badge > 0 ? `<span class="nav-pill">${badge}</span>` : ""}</button>`
+              ([id, label, glyph, badge]) =>
+                `<button class="nav-btn ${state.tab === id ? "active" : ""}" onclick="switchTab('${id}')">${navIcon(glyph)}<span class="nav-label">${esc(label)}</span>${badge > 0 ? `<span class="nav-pill">${badge}</span>` : ""}</button>`
             )
             .join("")
       )
-      .join("") +
-      `<div class="nav-section">SYSTEM</div>
-       <button class="nav-btn ${state.tab === "settings" ? "active" : ""}" onclick="switchTab('settings')"><span>Settings</span></button>`;
+      .join("");
   } else {
     navHTML = [
-      ["client_catalog", "Catalog & Place Order"],
-      ["client_orders", "My Orders & OTP"],
+      ["client_catalog", "Catalog & Place Order", "▦"],
+      ["client_orders", "My Orders & OTP", "▤"],
     ]
-      .map(([id, label]) => `<button class="nav-btn ${state.tab === id ? "active" : ""}" onclick="switchTab('${id}')">${esc(label)}</button>`)
+      .map(([id, label, glyph]) => `<button class="nav-btn ${state.tab === id ? "active" : ""}" onclick="switchTab('${id}')"><span class="nav-icon" aria-hidden="true">${glyph}</span><span class="nav-label">${esc(label)}</span></button>`)
       .join("");
   }
 
@@ -570,8 +570,9 @@ function renderApp() {
           </div>` : ""}
         ${navHTML}
         <div class="sidebar-footer">
-          <button class="nav-btn" onclick="logout()">Sign Out</button>
-          <div style="font-size:10.5px;color:#64748b;padding:6px 10px 0;">Local SQLite • 100% Private</div>
+          ${isAdmin ? `<button class="nav-btn ${state.tab === "settings" ? "active" : ""}" onclick="switchTab('settings')"><span class="nav-icon" aria-hidden="true">⚙</span><span class="nav-label">Settings</span></button>` : ""}
+          <button class="nav-btn signout-btn" onclick="logout()"><span class="nav-icon" aria-hidden="true">↪</span><span class="nav-label">Sign Out</span></button>
+          <div class="sidebar-trust">Local data • SQLite</div>
         </div>
       </aside>
       <main class="main">${bodyHTML}</main>
@@ -647,7 +648,7 @@ function renderDashboard() {
       <div class="ov-card ov-collect" onclick="state.billFilter='ALL';switchTab('bills')">
         <div class="ov-label">↓ To Collect (Unpaid Bills)</div>
         <div class="ov-value">${fmtINR(d.to_collect)}</div>
-        <div class="ov-sub">B2B: ${fmtINR(d.b2b_revenue)} • B2C: ${fmtINR(d.b2c_revenue)}</div>
+        <div class="ov-sub">Delivered, unpaid: ${fmtINR(d.delivered_to_collect)} • B2B: ${fmtINR(d.b2b_revenue)} • B2C: ${fmtINR(d.b2c_revenue)}</div>
       </div>
       <div class="ov-card ov-pay" onclick="switchTab('mfg_costs')">
         <div class="ov-label">↑ To Pay (Unbilled Label Costs)</div>
@@ -657,7 +658,7 @@ function renderDashboard() {
       <div class="ov-card ov-bank" onclick="switchTab('reports')">
         <div class="ov-label">🏛 Total Collected (Paid)</div>
         <div class="ov-value">${fmtINR(d.total_collected)}</div>
-        <div class="ov-sub">${d.total_bills || 0} total bills issued</div>
+        <div class="ov-sub">${d.paid_bill_count || 0} invoices marked paid</div>
       </div>
     </div>
 
@@ -764,6 +765,17 @@ function renderBills() {
 function copyLink(type, token) {
   const url = `${window.location.origin}/#/view/${type}/${token}`;
   navigator.clipboard?.writeText(url).then(() => toast("Public link copied to clipboard!")).catch(() => prompt("Copy public link:", url));
+}
+
+async function confirmDeliveryFromPublic(token) {
+  if (!window.confirm("Confirm that this invoice has been delivered?")) return;
+  try {
+    await api(`/api/public/bills/${encodeURIComponent(token)}/confirm-delivery`, { method: "POST", body: JSON.stringify({}) });
+    toast("Delivery confirmed");
+    await renderPublicRoute();
+  } catch (err) {
+    toast(err.message, true);
+  }
 }
 
 async function markBillPaid(id) {

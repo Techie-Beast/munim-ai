@@ -511,6 +511,9 @@ class VanyaBillHandler(BaseHTTPRequestHandler):
                 if not bill:
                     self.send_json({"error": "Bill not found"}, 404)
                     return
+                # Public invoice links are for viewing and delivery confirmation. Never
+                # expose the private delivery OTP in the shareable invoice payload.
+                bill.pop("delivery_otp", None)
                 bill["items"] = rows_to_list(conn.execute("SELECT * FROM bill_items WHERE bill_id = ?", (bill["id"],)).fetchall())
                 settings = {r["key"]: r["value"] for r in conn.execute("SELECT key, value FROM settings").fetchall()}
                 self.send_json({"bill": bill, "business": settings})
@@ -711,13 +714,17 @@ class VanyaBillHandler(BaseHTTPRequestHandler):
                 total_bills = conn.execute("SELECT COUNT(*) FROM bills").fetchone()[0]
                 b2b_rev = conn.execute("SELECT COALESCE(SUM(grand_total), 0) FROM bills WHERE bill_type='B2B'").fetchone()[0]
                 b2c_rev = conn.execute("SELECT COALESCE(SUM(grand_total), 0) FROM bills WHERE bill_type='B2C'").fetchone()[0]
-                to_collect = conn.execute("SELECT COALESCE(SUM(grand_total), 0) FROM bills WHERE payment_status != 'PAID'").fetchone()[0]
+                # Keep outstanding invoices in To Collect even after delivery. Only an
+                # explicit PAID state contributes to the collected total.
+                to_collect = conn.execute("SELECT COALESCE(SUM(grand_total), 0) FROM bills WHERE payment_status IN ('UNPAID', 'PARTIAL')").fetchone()[0]
+                delivered_to_collect = conn.execute("SELECT COALESCE(SUM(grand_total), 0) FROM bills WHERE delivery_status='DELIVERED' AND payment_status IN ('UNPAID', 'PARTIAL')").fetchone()[0]
                 total_collected = conn.execute("SELECT COALESCE(SUM(grand_total), 0) FROM bills WHERE payment_status = 'PAID'").fetchone()[0]
+                paid_bill_count = conn.execute("SELECT COUNT(*) FROM bills WHERE payment_status = 'PAID'").fetchone()[0]
                 to_pay = conn.execute("SELECT COALESCE(SUM(amount), 0) FROM manufacturer_costs WHERE billed_to_client = 0").fetchone()[0]
                 pending_orders = conn.execute("SELECT COUNT(*) FROM client_orders WHERE status='PENDING'").fetchone()[0]
                 latest_txns = rows_to_list(
                     conn.execute(
-                        "SELECT id, bill_date, bill_type, bill_number, customer_name, grand_total, payment_status, public_token FROM bills ORDER BY id DESC LIMIT 6"
+                        "SELECT id, bill_date, bill_type, bill_number, customer_name, grand_total, payment_status, delivery_status, public_token FROM bills ORDER BY id DESC LIMIT 6"
                     ).fetchall()
                 )
                 low_stock = rows_to_list(
@@ -730,8 +737,10 @@ class VanyaBillHandler(BaseHTTPRequestHandler):
                     "b2b_revenue": round(b2b_rev, 2),
                     "b2c_revenue": round(b2c_rev, 2),
                     "to_collect": round(to_collect, 2),
+                    "delivered_to_collect": round(delivered_to_collect, 2),
                     "to_pay": round(to_pay, 2),
                     "total_collected": round(total_collected, 2),
+                    "paid_bill_count": paid_bill_count,
                     "pending_orders": pending_orders,
                     "latest_transactions": latest_txns,
                     "low_stock_items": low_stock,
@@ -786,6 +795,38 @@ class VanyaBillHandler(BaseHTTPRequestHandler):
                 if auth.startswith("Bearer "):
                     conn.execute("DELETE FROM sessions WHERE token = ?", (auth[7:].strip(),))
                 self.send_json({"ok": True})
+                return
+
+            # The unguessable public invoice link also lets a recipient confirm
+            # delivery without creating a portal login.
+            if path.startswith("/api/public/bills/") and path.endswith("/confirm-delivery"):
+                token = path.split("/")[-2]
+                conn.execute("BEGIN IMMEDIATE")
+                try:
+                    bill = conn.execute("SELECT id, order_id, delivery_status FROM bills WHERE public_token = ?", (token,)).fetchone()
+                    if not bill:
+                        conn.execute("ROLLBACK")
+                        self.send_json({"error": "Bill not found"}, 404)
+                        return
+                    if bill["delivery_status"] == "DELIVERED":
+                        conn.execute("COMMIT")
+                        self.send_json({"ok": True, "already_delivered": True})
+                        return
+                    now = now_iso()
+                    conn.execute(
+                        "UPDATE bills SET delivery_status='DELIVERED', delivery_confirmation_method='CUSTOMER_LINK', delivered_at=? WHERE id=?",
+                        (now, bill["id"]),
+                    )
+                    if bill["order_id"]:
+                        conn.execute(
+                            "UPDATE client_orders SET delivery_status='DELIVERED', delivery_confirmation_method='CUSTOMER_LINK', delivered_at=?, updated_at=? WHERE id=?",
+                            (now, now, bill["order_id"]),
+                        )
+                    conn.execute("COMMIT")
+                    self.send_json({"ok": True, "delivered_at": now})
+                except Exception as ex:
+                    conn.execute("ROLLBACK")
+                    self.send_json({"error": str(ex)}, 500)
                 return
 
             user = self.require_auth(conn)

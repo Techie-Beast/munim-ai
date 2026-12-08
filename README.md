@@ -26,8 +26,8 @@ A zero-dependency, local-first billing, inventory, quotation, and client order m
 - **Separate B2B & B2C Billing:** Distinct serial sequences (`B2B-YYYY-0001`, `B2C-YYYY-0001`), optional GSTIN, automatic CGST+SGST (intra-state) or IGST (inter-state), and one-click **Mark Paid**.
 - **Live Inventory & On-the-Fly Stock Addition:** Every sale deducts stock automatically and logs to `stock_ledger`. If a SKU is out of stock while creating an invoice, use **+ Stock** or **+ New SKU on the Fly** directly inside the invoice modal.
 - **Client Portal with Instant Stock Reservation:** Clients log in to view live `Available` stock (`Physical - Reserved`), prices, and delivery costs. Placing an order immediately reserves stock so it cannot be sold to another buyer. Accepting an order deducts main stock and generates the B2B bill; rejecting releases the reservation.
-- **Public Shareable Links (No Login Required):** Copy and share `/#/view/bill/<token>` or `/#/view/quote/<token>` so any customer can view or print/save as PDF without registering.
-- **Delivery Confirmation (OTP & Paper Bill):** Confirm delivery using the customer's 6-digit OTP, or use **Paper Bill (No Phone)** to record the delivery boy's name and signed slip reference.
+- **Public Shareable Links (No Login Required):** Copy and share `/#/view/bill/<token>` or `/#/view/quote/<token>` so any customer can view or print/save as PDF without registering. Customers can also confirm delivery from the bill link without creating a portal login.
+- **Delivery Confirmation (Public Link, OTP & Paper Bill):** Confirm delivery from the customer's shared bill link, verify the customer's 6-digit OTP, or use **Paper Bill (No Phone)** to record the delivery boy's name and signed slip reference.
 - **Custom Quotations & Manufacturer Label Costs:** Create quotations for unregistered/walk-in customers, include one-time label printing costs, and convert accepted quotes into bills in one click.
 - **Reports & CSV Export:** Weekly, Monthly, Quarterly, Half-Yearly, Yearly, and Custom Date Range reports with CSV download.
 
