@@ -4,6 +4,10 @@ const state = {
   user: null,
   tab: "dashboard",
   billFilter: "ALL",
+  billPaymentFilter: "TOTAL",
+  billPeriod: "ALL",
+  billSearch: "",
+  navigationExpanded: {},
   products: [],
   bills: [],
   orders: [],
@@ -454,6 +458,8 @@ async function loadAll() {
 
 async function switchTab(tab) {
   state.tab = tab;
+  const groupForTab = { customers: "parties", inventory: "items", bills: "sales", quotations: "sales" };
+  if (groupForTab[tab]) state.navigationExpanded[groupForTab[tab]] = true;
   if (tab === "inventory") {
     const l = await api("/api/stock-ledger");
     state.ledger = l.ledger;
@@ -466,10 +472,49 @@ async function switchTab(tab) {
 
 /* ---------------- Main Shell ---------------- */
 let showCreateMenu = false;
-function toggleCreateMenu() {
-  showCreateMenu = !showCreateMenu;
-  const el = document.getElementById("create-dd");
+let activeCreateMenuId = null;
+function toggleCreateMenu(id = "create-dd-sidebar") {
+  const el = document.getElementById(id);
+  const wasOpen = activeCreateMenuId === id && el?.style.display !== "none";
+  document.querySelectorAll(".create-dropdown").forEach((menu) => { menu.style.display = "none"; });
+  showCreateMenu = !wasOpen;
+  activeCreateMenuId = showCreateMenu ? id : null;
   if (el) el.style.display = showCreateMenu ? "block" : "none";
+}
+
+function createInvoiceDirect() {
+  closeCreateMenus();
+  openCreateBillModal("B2B");
+}
+
+function closeCreateMenus() {
+  showCreateMenu = false;
+  activeCreateMenuId = null;
+  document.querySelectorAll(".create-dropdown").forEach((menu) => { menu.style.display = "none"; });
+}
+
+function renderCreateDropdown(id) {
+  return `<div id="${id}" class="create-dropdown" style="display:none;max-height:70vh;overflow-y:auto;">
+    <div style="padding:6px 12px;font-size:10px;font-weight:700;color:#64748b;background:#f8fafc;">GENERAL</div>
+    <button onclick="closeCreateMenus();openAddCustomerModal()">Create Party</button>
+    <button onclick="closeCreateMenus();openAddSkuModal(false)">Create Item</button>
+    <div style="padding:6px 12px;font-size:10px;font-weight:700;color:#64748b;background:#f8fafc;">SALES TRANSACTIONS</div>
+    <button onclick="closeCreateMenus();openCreateBillModal('B2B')">B2B Sales Invoice</button>
+    <button onclick="closeCreateMenus();openCreateBillModal('B2C')">B2C Sales Invoice</button>
+    <button onclick="closeCreateMenus();openCreateQuoteModal()">Quotation</button>
+    <button onclick="closeCreateMenus();openCreateBillModal('B2C')">Delivery Challan / Paper Bill</button>
+    <div style="padding:6px 12px;font-size:10px;font-weight:700;color:#64748b;background:#f8fafc;">PURCHASE &amp; COSTS</div>
+    <button onclick="closeCreateMenus();openMfgCostModal()">Label Printing Cost / Expense</button>
+  </div>`;
+}
+
+function toggleNavGroup(group) {
+  state.navigationExpanded[group] = !state.navigationExpanded[group];
+  renderApp();
+}
+
+function openUnbuiltModule(label) {
+  toast(`${label} is in the reference menu and will be matched in a later step.`);
 }
 
 function renderApp() {
@@ -482,38 +527,48 @@ function renderApp() {
   let navHTML = "";
   if (isAdmin) {
     const navIcon = (glyph) => `<span class="nav-icon" aria-hidden="true">${glyph}</span>`;
-    const sections = [
-      {
-        title: "GENERAL",
-        items: [
-          ["dashboard", "Dashboard", "▦", 0],
-          ["customers", "Parties", "♙", 0],
-          ["inventory", "Items", "◇", 0],
-          ["bills", "Sales Invoices", "▤", 0],
-          ["quotations", "Quotations", "▧", 0],
-          ["reports", "Reports", "▥", 0],
-        ],
-      },
-      {
-        title: "BUSINESS TOOLS",
-        items: [
-          ["orders", "Client Orders", "♧", pendingCount],
-          ["mfg_costs", "Label Printing Costs", "◷", 0],
-        ],
-      },
-    ];
-    navHTML = sections
-      .map(
-        (sec) =>
-          `<div class="nav-section">${sec.title}</div>` +
-          sec.items
-            .map(
-              ([id, label, glyph, badge]) =>
-                `<button class="nav-btn ${state.tab === id ? "active" : ""}" onclick="switchTab('${id}')">${navIcon(glyph)}<span class="nav-label">${esc(label)}</span>${badge > 0 ? `<span class="nav-pill">${badge}</span>` : ""}</button>`
-            )
-            .join("")
-      )
-      .join("");
+    const groupActive = {
+      parties: state.tab === "customers",
+      items: state.tab === "inventory",
+      sales: state.tab === "bills" || state.tab === "quotations",
+      purchases: false,
+      staff: false,
+    };
+    const directItem = (id, label, glyph, badge = 0) => {
+      const pending = id.startsWith("module_");
+      const action = pending ? `openUnbuiltModule('${esc(label)}')` : `switchTab('${id}')`;
+      return `<button class="nav-btn ${state.tab === id ? "active" : ""}" onclick="${action}">${navIcon(glyph)}<span class="nav-label">${esc(label)}</span>${badge > 0 ? `<span class="nav-pill">${badge}</span>` : ""}</button>`;
+    };
+    const childItem = (id, label) => {
+      const isBuilt = Boolean(id);
+      const active = isBuilt && state.tab === id;
+      return `<button class="nav-sub-btn ${active ? "active" : ""}" onclick="${isBuilt ? `switchTab('${id}')` : `openUnbuiltModule('${esc(label)}')`}"><span class="nav-sub-dot"></span><span>${esc(label)}</span></button>`;
+    };
+    const navGroup = (id, label, glyph, children) => {
+      const open = state.navigationExpanded[id] ?? groupActive[id];
+      const childMarkup = children.map(([route, childLabel]) => childItem(route, childLabel)).join("");
+      return `<div class="nav-group ${open ? "expanded" : ""}"><button class="nav-btn nav-group-toggle ${groupActive[id] ? "active-parent" : ""}" aria-expanded="${open}" onclick="toggleNavGroup('${id}')">${navIcon(glyph)}<span class="nav-label">${esc(label)}</span><span class="nav-chevron">${open ? "⌄" : "›"}</span></button>${open ? `<div class="nav-submenu">${childMarkup}</div>` : ""}</div>`;
+    };
+
+    navHTML = `<div class="nav-section">GENERAL</div>
+      ${directItem("dashboard", "Dashboard", "▦")}
+      ${navGroup("parties", "Parties", "♙", [["customers", "All Parties"], [null, "SharedLedger"]])}
+      ${navGroup("items", "Items", "◇", [["inventory", "Inventory"], [null, "Godown (Warehouse)"]])}
+      ${navGroup("sales", "Sales", "▤", [["bills", "Sales Invoices"], ["quotations", "Quotation / Estimate"], [null, "Payment In"], [null, "Sales Return"], [null, "Credit Note"], [null, "Delivery Challan"], [null, "Proforma Invoice"]])}
+      ${navGroup("purchases", "Purchases", "▧", [[null, "Purchase Invoices"], [null, "Payment Out"], [null, "Purchase Return"], [null, "Debit Note"], [null, "Purchase Orders"]])}
+      ${directItem("reports", "Reports", "▥")}
+      <div class="nav-section">ACCOUNTING SOLUTIONS</div>
+      ${directItem("module_cash_bank", "Cash & Bank", "▣")}
+      ${directItem("module_einvoice", "E-Invoicing", "▤")}
+      ${directItem("module_automated_bills", "Automated Bills", "◷")}
+      ${directItem("module_expenses", "Expenses", "▧")}
+      ${directItem("module_pos", "POS Billing", "▣")}
+      <div class="nav-section">BUSINESS TOOLS</div>
+      ${navGroup("staff", "Staff Management", "♧", [[null, "Attendance & Payroll"], [null, "Activity"], [null, "Manage User"]])}
+      ${directItem("module_sms", "SMS Marketing", "▣")}
+      <div class="nav-section">VANYABILL ENHANCEMENTS</div>
+      ${directItem("orders", "Client Orders", "♧", pendingCount)}
+      ${directItem("mfg_costs", "Label Printing Costs", "◷")}`;
   } else {
     navHTML = [
       ["client_catalog", "Catalog & Place Order", "▦"],
@@ -551,22 +606,11 @@ function renderApp() {
         </div>
         ${isAdmin ? `
           <div class="create-invoice-wrap">
-            <button class="create-invoice-btn" onclick="toggleCreateMenu()">
-              <span>+ Create Sales Invoice</span>
-              <span>▾</span>
-            </button>
-            <div id="create-dd" class="create-dropdown" style="display:none;max-height:70vh;overflow-y:auto;">
-              <div style="padding:6px 12px;font-size:10px;font-weight:700;color:#64748b;background:#f8fafc;">GENERAL</div>
-              <button onclick="showCreateMenu=false;openAddCustomerModal()">Create Party</button>
-              <button onclick="showCreateMenu=false;openAddSkuModal(false)">Create Item</button>
-              <div style="padding:6px 12px;font-size:10px;font-weight:700;color:#64748b;background:#f8fafc;">SALES TRANSACTIONS</div>
-              <button onclick="showCreateMenu=false;openCreateBillModal('B2B')">B2B Sales Invoice</button>
-              <button onclick="showCreateMenu=false;openCreateBillModal('B2C')">B2C Sales Invoice</button>
-              <button onclick="showCreateMenu=false;openCreateQuoteModal()">Quotation</button>
-              <button onclick="showCreateMenu=false;openCreateBillModal('B2C')">Delivery Challan / Paper Bill</button>
-              <div style="padding:6px 12px;font-size:10px;font-weight:700;color:#64748b;background:#f8fafc;">PURCHASE &amp; COSTS</div>
-              <button onclick="showCreateMenu=false;openMfgCostModal()">Label Printing Cost / Expense</button>
+            <div class="create-invoice-split">
+              <button class="create-invoice-btn" onclick="createInvoiceDirect()">+ Create Sales Invoice</button>
+              <button class="create-invoice-arrow" aria-label="Show create options" onclick="toggleCreateMenu('create-dd-sidebar')">▾</button>
             </div>
+            ${renderCreateDropdown("create-dd-sidebar")}
           </div>` : ""}
         ${navHTML}
         <div class="sidebar-footer">
@@ -588,7 +632,16 @@ async function refreshDashboard() {
 
 function renderDashboard() {
   const d = state.dashboard || {};
-  const txns = d.latest_transactions || [];
+  const bills = state.bills || [];
+  const unpaidBills = bills.filter((bill) => ["UNPAID", "PARTIAL"].includes(String(bill.payment_status || "").toUpperCase()));
+  const deliveredUnpaidBills = unpaidBills.filter((bill) => String(bill.delivery_status || "").toUpperCase() === "DELIVERED");
+  const paidBills = bills.filter((bill) => String(bill.payment_status || "").toUpperCase() === "PAID");
+  const toCollect = moneyTotal(unpaidBills);
+  const deliveredToCollect = moneyTotal(deliveredUnpaidBills);
+  const totalCollected = moneyTotal(paidBills);
+  const b2bRevenue = moneyTotal(bills.filter((bill) => bill.bill_type === "B2B"));
+  const b2cRevenue = moneyTotal(bills.filter((bill) => bill.bill_type === "B2C"));
+  const txns = bills.slice(0, 6);
   const txnRows = txns
     .map(
       (t) => `
@@ -647,8 +700,8 @@ function renderDashboard() {
     <div class="overview-grid">
       <div class="ov-card ov-collect" onclick="state.billFilter='ALL';switchTab('bills')">
         <div class="ov-label">↓ To Collect (Unpaid Bills)</div>
-        <div class="ov-value">${fmtINR(d.to_collect)}</div>
-        <div class="ov-sub">Delivered, unpaid: ${fmtINR(d.delivered_to_collect)} • B2B: ${fmtINR(d.b2b_revenue)} • B2C: ${fmtINR(d.b2c_revenue)}</div>
+        <div class="ov-value">${fmtINR(toCollect)}</div>
+        <div class="ov-sub">Delivered, unpaid: ${fmtINR(deliveredToCollect)} • B2B: ${fmtINR(b2bRevenue)} • B2C: ${fmtINR(b2cRevenue)}</div>
       </div>
       <div class="ov-card ov-pay" onclick="switchTab('mfg_costs')">
         <div class="ov-label">↑ To Pay (Unbilled Label Costs)</div>
@@ -657,8 +710,8 @@ function renderDashboard() {
       </div>
       <div class="ov-card ov-bank" onclick="switchTab('reports')">
         <div class="ov-label">🏛 Total Collected (Paid)</div>
-        <div class="ov-value">${fmtINR(d.total_collected)}</div>
-        <div class="ov-sub">${d.paid_bill_count || 0} invoices marked paid</div>
+        <div class="ov-value">${fmtINR(totalCollected)}</div>
+        <div class="ov-sub">${paidBills.length} invoices marked paid</div>
       </div>
     </div>
 
@@ -705,61 +758,194 @@ function renderDashboard() {
         </div>
       </div>
       <div style="display:flex;gap:24px;flex-wrap:wrap;font-size:13px;">
-        <div>B2B Sales: <strong>${fmtINR(d.b2b_revenue)}</strong></div>
-        <div>B2C Sales: <strong>${fmtINR(d.b2c_revenue)}</strong></div>
-        <div>Total Sales: <strong>${fmtINR((d.b2b_revenue || 0) + (d.b2c_revenue || 0))}</strong></div>
+        <div>B2B Sales: <strong>${fmtINR(b2bRevenue)}</strong></div>
+        <div>B2C Sales: <strong>${fmtINR(b2cRevenue)}</strong></div>
+        <div>Total Sales: <strong>${fmtINR(b2bRevenue + b2cRevenue)}</strong></div>
       </div>
     </div>`;
 }
 
+function billPeriodStart(period) {
+  const today = new Date();
+  const start = new Date(today.getFullYear(), today.getMonth(), today.getDate());
+  if (period === "30D") start.setDate(start.getDate() - 29);
+  else if (period === "THIS_MONTH") start.setDate(1);
+  else if (period === "THIS_FY") start.setFullYear(start.getMonth() >= 3 ? start.getFullYear() : start.getFullYear() - 1, 3, 1);
+  else if (period === "LAST_FY") start.setFullYear(start.getMonth() >= 3 ? start.getFullYear() - 1 : start.getFullYear() - 2, 3, 1);
+  else return null;
+  return start;
+}
+
+function getBillListBase() {
+  const start = billPeriodStart(state.billPeriod);
+  const end = state.billPeriod === "LAST_FY"
+    ? new Date(start.getFullYear() + 1, 2, 31, 23, 59, 59)
+    : new Date(9999, 11, 31);
+  return state.bills.filter((bill) => {
+    const date = new Date(`${bill.bill_date}T00:00:00`);
+    const typeMatches = state.billFilter === "ALL" || bill.bill_type === state.billFilter;
+    return typeMatches && (!start || (date >= start && date <= end));
+  });
+}
+
+function getVisibleBills() {
+  const base = getBillListBase();
+  const search = (state.billSearch || "").trim().toLocaleLowerCase();
+  return base.filter((bill) => {
+    const payMatches = state.billPaymentFilter === "TOTAL" ||
+      (state.billPaymentFilter === "PARTIAL" ? bill.payment_status === "PARTIAL" : bill.payment_status === state.billPaymentFilter);
+    const text = [bill.bill_number, bill.customer_name, bill.customer_phone, bill.customer_gstin, bill.bill_type, bill.payment_status, bill.delivery_status].join(" ").toLocaleLowerCase();
+    return payMatches && (!search || text.includes(search));
+  });
+}
+
+function moneyTotal(bills) {
+  return bills.reduce((sum, bill) => sum + Number(bill.grand_total || 0), 0);
+}
+
+function formatBillDate(value) {
+  const date = new Date(`${value}T00:00:00`);
+  return Number.isNaN(date.getTime()) ? value : new Intl.DateTimeFormat("en-IN", { day: "2-digit", month: "short", year: "numeric" }).format(date);
+}
+
 function renderBills() {
-  const filtered = state.billFilter === "ALL" ? state.bills : state.bills.filter((b) => b.bill_type === state.billFilter);
+  const base = getBillListBase();
+  const filtered = getVisibleBills();
+  const paid = base.filter((b) => b.payment_status === "PAID");
+  const unpaid = base.filter((b) => b.payment_status === "UNPAID");
+  const partial = base.filter((b) => b.payment_status === "PARTIAL");
   const rows = filtered
-    .map(
-      (b) => `
-      <tr>
-        <td><strong>${esc(b.bill_number)}</strong><br><small style="color:#64748b">${esc(b.bill_date)}</small></td>
-        <td><span class="badge ${b.bill_type === "B2B" ? "badge-b2b" : "badge-b2c"}">${esc(b.bill_type)}</span></td>
-        <td>${esc(b.customer_name)}<br><small style="color:#64748b">${b.customer_gstin ? "GSTIN: " + esc(b.customer_gstin) : "Non-GSTIN"}</small></td>
-        <td class="num"><strong>${fmtINR(b.grand_total)}</strong></td>
-        <td><span class="badge ${b.payment_status === "PAID" ? "badge-paid" : "badge-unpaid"}">${esc(b.payment_status)}</span></td>
-        <td>
-          <span class="badge ${b.delivery_status === "DELIVERED" ? "badge-delivered" : "badge-pending"}">${esc(b.delivery_status)}</span>
-          ${b.delivery_status !== "DELIVERED" ? `<br><small>OTP: <code>${esc(b.delivery_otp)}</code></small>` : `<br><small>${esc(b.delivery_confirmation_method)}</small>`}
-        </td>
-        <td>
-          <div style="display:flex;gap:4px;flex-wrap:wrap;">
-            <button class="btn btn-sm btn-outline" onclick="window.location.hash='#/view/bill/${esc(b.public_token)}'">View/Print</button>
-            <button class="btn btn-sm btn-outline" onclick="copyLink('bill','${esc(b.public_token)}')">Copy Link</button>
-            ${b.delivery_status !== "DELIVERED" ? `<button class="btn btn-sm btn-success" onclick="openDeliveryModal(${b.id}, '${esc(b.bill_number)}')">Confirm Delivery</button>` : ""}
-            ${b.payment_status !== "PAID" ? `<button class="btn btn-sm btn-accent" onclick="markBillPaid(${b.id})">Mark Paid</button>` : ""}
+    .map((b) => {
+      const paymentLabel = b.payment_status === "PARTIAL" ? "Partially Paid" : b.payment_status === "PAID" ? "Paid" : "Unpaid";
+      const statusClass = b.payment_status === "PAID" ? "badge-paid" : b.payment_status === "PARTIAL" ? "badge-partial" : "badge-unpaid";
+      const searchText = [b.bill_number, b.customer_name, b.customer_phone, b.customer_gstin, b.bill_type, b.payment_status, b.delivery_status].join(" ").toLocaleLowerCase();
+      return `
+      <tr data-bill-row data-bill-id="${b.id}" data-search="${esc(searchText)}">
+        <td class="select-cell"><input type="checkbox" aria-label="Select invoice ${esc(b.bill_number)}" value="${b.id}" /></td>
+        <td class="invoice-date-cell">${esc(formatBillDate(b.bill_date))}</td>
+        <td><strong>${esc(b.bill_number)}</strong></td>
+        <td><strong>${esc(b.customer_name)}</strong>${b.customer_gstin ? `<br><small class="muted">GSTIN: ${esc(b.customer_gstin)}</small>` : ""}</td>
+        <td class="due-cell">—</td>
+        <td class="invoice-amount"><strong>${fmtINR(b.grand_total)}</strong>${b.payment_status === "UNPAID" ? `<small>${fmtINR(b.grand_total)} due</small>` : ""}</td>
+        <td><span class="badge ${statusClass}">${paymentLabel}</span><small class="invoice-delivery ${b.delivery_status === "DELIVERED" ? "text-success" : ""}">${b.delivery_status === "DELIVERED" ? "Delivered" : "Delivery pending"}</small></td>
+        <td class="invoice-actions-cell">
+          <div class="bill-actions-wrap">
+            <button class="icon-action" aria-label="Actions for ${esc(b.bill_number)}" onclick="toggleBillActions(${b.id})">⋮</button>
+            <div class="bill-actions-menu" id="bill-actions-${b.id}">
+              <button onclick="window.location.hash='#/view/bill/${esc(b.public_token)}'">View / Print</button>
+              <button onclick="copyLink('bill','${esc(b.public_token)}')">Copy public link</button>
+              ${b.delivery_status !== "DELIVERED" ? `<button onclick="openDeliveryModal(${b.id}, '${esc(b.bill_number)}')">Confirm delivery</button>` : ""}
+              ${b.payment_status !== "PAID" ? `<button onclick="markBillPaid(${b.id})">Mark as paid</button>` : ""}
+            </div>
           </div>
         </td>
-      </tr>`
-    )
+      </tr>`;
+    })
     .join("");
+
+  const statCard = (key, label, amount, tone) => `<button class="invoice-stat ${tone} ${state.billPaymentFilter === key ? "selected" : ""}" onclick="state.billPaymentFilter='${key}';renderApp()"><span>${label}</span><strong>${fmtINR(amount)}</strong></button>`;
+  const emptyText = state.bills.length ? "No invoices match these filters." : "No invoices created yet.";
 
   return `
     <div class="topbar">
-      <h2>B2B &amp; B2C Bills</h2>
-      <div style="display:flex;gap:8px;">
-        <button class="btn btn-primary" onclick="openCreateBillModal('B2B')">+ New B2B Bill</button>
-        <button class="btn btn-accent" onclick="openCreateBillModal('B2C')">+ New B2C Bill</button>
+      <h2>Sales Invoices</h2>
+      <div class="invoice-top-actions">
+        <button class="btn btn-sm btn-outline" onclick="switchTab('reports')">Reports</button>
+        <button class="btn btn-sm btn-outline" onclick="switchTab('settings')">⚙ Settings</button>
       </div>
     </div>
-    <div class="tabs">
-      <button class="tab-btn ${state.billFilter === "ALL" ? "active" : ""}" onclick="state.billFilter='ALL';renderApp()">All Bills (${state.bills.length})</button>
-      <button class="tab-btn ${state.billFilter === "B2B" ? "active" : ""}" onclick="state.billFilter='B2B';renderApp()">B2B Only (${state.bills.filter((b) => b.bill_type === "B2B").length})</button>
-      <button class="tab-btn ${state.billFilter === "B2C" ? "active" : ""}" onclick="state.billFilter='B2C';renderApp()">B2C Only (${state.bills.filter((b) => b.bill_type === "B2C").length})</button>
+    <div class="invoice-stats-grid">
+      ${statCard("TOTAL", "Total Sales", moneyTotal(base), "stat-total")}
+      ${statCard("PAID", "Paid", moneyTotal(paid), "stat-paid")}
+      ${statCard("UNPAID", "Unpaid", moneyTotal(unpaid), "stat-unpaid")}
+      ${statCard("PARTIAL", "Partially Paid", moneyTotal(partial), "stat-partial")}
     </div>
-    <div class="card">
+    <div class="invoice-toolbar">
+      <label class="invoice-search"><span aria-hidden="true">⌕</span><input id="bill-search" type="search" placeholder="Search invoice or party" value="${esc(state.billSearch)}" oninput="state.billSearch=this.value;applyBillSearch()" /></label>
+      <select aria-label="Invoice date range" class="invoice-filter" onchange="state.billPeriod=this.value;renderApp()">
+        <option value="ALL" ${state.billPeriod === "ALL" ? "selected" : ""}>All dates</option>
+        <option value="30D" ${state.billPeriod === "30D" ? "selected" : ""}>Last 30 days</option>
+        <option value="THIS_MONTH" ${state.billPeriod === "THIS_MONTH" ? "selected" : ""}>This month</option>
+        <option value="THIS_FY" ${state.billPeriod === "THIS_FY" ? "selected" : ""}>This financial year</option>
+        <option value="LAST_FY" ${state.billPeriod === "LAST_FY" ? "selected" : ""}>Previous financial year</option>
+      </select>
+      <select aria-label="Invoice type" class="invoice-filter" onchange="state.billFilter=this.value;renderApp()">
+        <option value="ALL" ${state.billFilter === "ALL" ? "selected" : ""}>All types</option>
+        <option value="B2B" ${state.billFilter === "B2B" ? "selected" : ""}>B2B</option>
+        <option value="B2C" ${state.billFilter === "B2C" ? "selected" : ""}>B2C</option>
+      </select>
+      <div class="invoice-toolbar-spacer"></div>
+      <div class="bill-bulk-wrap">
+        <button class="btn btn-outline" onclick="toggleBillBulkMenu()">▤ Bulk Actions ▾</button>
+        <div class="bill-bulk-menu ${showBillBulkMenu ? "open" : ""}">
+          <button onclick="selectVisibleBills(true)">Select visible invoices</button>
+          <button onclick="selectVisibleBills(false)">Clear selection</button>
+          <button onclick="downloadSelectedBillsCsv()">Export selected as CSV</button>
+        </div>
+      </div>
+      <div class="invoice-create-split">
+        <button class="btn btn-primary invoice-create-main" onclick="createInvoiceDirect()">Create Sales Invoice</button>
+        <button class="invoice-create-arrow" aria-label="Show create options" onclick="toggleCreateMenu('create-dd-top')">▾</button>
+        ${renderCreateDropdown("create-dd-top")}
+      </div>
+      <button class="btn btn-outline" onclick="openCreateBillModal('B2C')">B2C Invoice</button>
+    </div>
+    <div class="card invoice-table-card">
       <div class="table-wrap">
-        <table>
-          <thead><tr><th>Bill # / Date</th><th>Type</th><th>Customer</th><th class="num">Total</th><th>Payment</th><th>Delivery</th><th>Actions</th></tr></thead>
-          <tbody>${rows || `<tr><td colspan="7" style="color:#64748b;">No bills created yet.</td></tr>`}</tbody>
+        <table class="invoice-table">
+          <thead><tr><th class="select-cell"><input type="checkbox" aria-label="Select all visible invoices" onchange="selectVisibleBills(this.checked)" /></th><th>Date</th><th>Invoice Number</th><th>Party Name</th><th>Due In</th><th>Amount</th><th>Status</th><th></th></tr></thead>
+          <tbody>${rows || `<tr><td colspan="8" class="invoice-empty">${emptyText}</td></tr>`}</tbody>
         </table>
+        <div id="bills-no-matches" class="invoice-empty" hidden>No invoices match your search.</div>
       </div>
     </div>`;
+}
+
+let showBillBulkMenu = false;
+function toggleBillActions(id) {
+  document.querySelectorAll(".bill-actions-menu.open").forEach((el) => { if (el.id !== `bill-actions-${id}`) el.classList.remove("open"); });
+  document.getElementById(`bill-actions-${id}`)?.classList.toggle("open");
+}
+
+function toggleBillBulkMenu() {
+  showBillBulkMenu = !showBillBulkMenu;
+  document.querySelector(".bill-bulk-menu")?.classList.toggle("open", showBillBulkMenu);
+}
+
+function applyBillSearch() {
+  const query = (state.billSearch || "").trim().toLocaleLowerCase();
+  const rows = [...document.querySelectorAll("[data-bill-row]")];
+  let visible = 0;
+  rows.forEach((row) => {
+    const matches = !query || row.dataset.search.includes(query);
+    row.hidden = !matches;
+    if (matches) visible++;
+  });
+  const empty = document.getElementById("bills-no-matches");
+  if (empty) empty.hidden = visible !== 0 || rows.length === 0;
+}
+
+function selectVisibleBills(checked) {
+  document.querySelectorAll("[data-bill-row]:not([hidden]) input[type=checkbox]").forEach((el) => { el.checked = checked; });
+  showBillBulkMenu = false;
+  document.querySelector(".bill-bulk-menu")?.classList.remove("open");
+}
+
+function downloadSelectedBillsCsv() {
+  const ids = new Set([...document.querySelectorAll("[data-bill-row] input[type=checkbox]:checked")].map((el) => Number(el.value)));
+  const selected = state.bills.filter((bill) => ids.has(Number(bill.id)));
+  if (!selected.length) { toast("Select one or more invoices first", true); return; }
+  const columns = ["Invoice Number", "Date", "Type", "Party", "Amount", "Payment Status", "Delivery Status"];
+  const lines = [columns, ...selected.map((b) => [b.bill_number, b.bill_date, b.bill_type, b.customer_name, b.grand_total, b.payment_status, b.delivery_status])]
+    .map((line) => line.map((value) => `"${String(value ?? "").replaceAll('"', '""')}"`).join(","));
+  const blob = new Blob(["\uFEFF", lines.join("\r\n")], { type: "text/csv;charset=utf-8" });
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(blob);
+  link.download = "vanyabill_invoices.csv";
+  link.click();
+  URL.revokeObjectURL(link.href);
+  showBillBulkMenu = false;
+  document.querySelector(".bill-bulk-menu")?.classList.remove("open");
 }
 
 function copyLink(type, token) {
