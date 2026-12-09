@@ -38,6 +38,6 @@ docker build -t vanyabill .
 docker run -d -p 8080:8080 -v vanyabill_data:/app/data --name vanyabill vanyabill
 ```
 
-## AI & Developer Continuation
+## Product Work & Review Decisions
 
-See [`AI_HANDOFF.md`](./AI_HANDOFF.md) for full architecture, database schema, API endpoints, business rules, and next planned milestones.
+See [`docs/PRODUCT_PROGRESS.md`](./docs/PRODUCT_PROGRESS.md) for reference flows inspected, implementation progress, remaining screens, verification notes, and decisions awaiting product review.

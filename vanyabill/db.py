@@ -1,0 +1,581 @@
+"""Database connection, schema setup, safe migrations, and sequence helpers."""
+
+from __future__ import annotations
+
+import os
+import sqlite3
+from datetime import datetime
+from pathlib import Path
+
+from vanyabill.auth import hash_password
+
+BASE_DIR = Path(__file__).resolve().parent.parent
+DATA_DIR = Path(os.environ.get("VANYABILL_DATA_DIR", BASE_DIR / "data"))
+DB_PATH = DATA_DIR / "vanyabill.db"
+STATIC_DIR = BASE_DIR / "static"
+PORT = int(os.environ.get("VANYABILL_PORT", "8080"))
+HOST = os.environ.get("VANYABILL_HOST", "127.0.0.1")
+
+STOCK_LEDGER_TYPES = (
+    "ADD",
+    "SALE",
+    "RESERVE",
+    "RELEASE",
+    "ADJUSTMENT",
+    "INVOICE_EDIT_RESTORE",
+    "INVOICE_EDIT_SALE",
+    "PURCHASE",
+    "PURCHASE_EDIT",
+)
+
+
+def now_iso() -> str:
+    return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+
+def today_str() -> str:
+    return datetime.now().strftime("%Y-%m-%d")
+
+
+def get_db() -> sqlite3.Connection:
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(DB_PATH), timeout=30.0, isolation_level=None)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA journal_mode=WAL;")
+    conn.execute("PRAGMA foreign_keys=ON;")
+    return conn
+
+
+def _migrate_stock_ledger_check(conn: sqlite3.Connection) -> None:
+    row = conn.execute(
+        "SELECT sql FROM sqlite_master WHERE type='table' AND name='stock_ledger'"
+    ).fetchone()
+    if not row or "INVOICE_EDIT_RESTORE" in (row["sql"] or ""):
+        return
+    allowed_sql = ", ".join(f"'{t}'" for t in STOCK_LEDGER_TYPES)
+    conn.execute("PRAGMA foreign_keys=OFF;")
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute(
+            f"""CREATE TABLE stock_ledger_new (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                product_id INTEGER NOT NULL,
+                change_type TEXT NOT NULL CHECK(change_type IN ({allowed_sql})),
+                qty_delta INTEGER NOT NULL,
+                reserved_delta INTEGER NOT NULL DEFAULT 0,
+                balance_after INTEGER NOT NULL,
+                reserved_after INTEGER NOT NULL,
+                reference_type TEXT DEFAULT '',
+                reference_id TEXT DEFAULT '',
+                note TEXT DEFAULT '',
+                created_at TEXT NOT NULL,
+                FOREIGN KEY (product_id) REFERENCES products(id)
+            )"""
+        )
+        conn.execute(
+            """INSERT INTO stock_ledger_new(id, product_id, change_type, qty_delta, reserved_delta, balance_after, reserved_after, reference_type, reference_id, note, created_at)
+               SELECT id, product_id, change_type, qty_delta, reserved_delta, balance_after, reserved_after, reference_type, reference_id, note, created_at FROM stock_ledger"""
+        )
+        conn.execute("DROP TABLE stock_ledger")
+        conn.execute("ALTER TABLE stock_ledger_new RENAME TO stock_ledger")
+        conn.execute("COMMIT")
+    except Exception:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
+        raise
+    finally:
+        conn.execute("PRAGMA foreign_keys=ON;")
+
+
+def init_db() -> None:
+    conn = get_db()
+    allowed_sql = ", ".join(f"'{t}'" for t in STOCK_LEDGER_TYPES)
+    try:
+        conn.executescript(
+            f"""
+            CREATE TABLE IF NOT EXISTS settings (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS users (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                username TEXT UNIQUE NOT NULL,
+                password_hash TEXT NOT NULL,
+                role TEXT NOT NULL CHECK(role IN ('admin', 'client')),
+                full_name TEXT NOT NULL,
+                company_name TEXT DEFAULT '',
+                phone TEXT DEFAULT '',
+                email TEXT DEFAULT '',
+                address TEXT DEFAULT '',
+                gstin TEXT DEFAULT '',
+                is_active INTEGER DEFAULT 1,
+                created_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS sessions (
+                token TEXT PRIMARY KEY,
+                user_id INTEGER NOT NULL,
+                created_at TEXT NOT NULL,
+                expires_at TEXT NOT NULL,
+                FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+            );
+
+            CREATE TABLE IF NOT EXISTS customers (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL,
+                company_name TEXT DEFAULT '',
+                customer_type TEXT NOT NULL CHECK(customer_type IN ('B2B', 'B2C')),
+                party_role TEXT NOT NULL DEFAULT 'CUSTOMER' CHECK(party_role IN ('CUSTOMER', 'SUPPLIER', 'BOTH')),
+                phone TEXT DEFAULT '',
+                email TEXT DEFAULT '',
+                address TEXT DEFAULT '',
+                gstin TEXT DEFAULT '',
+                state TEXT DEFAULT 'Haryana',
+                created_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS products (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                sku TEXT UNIQUE NOT NULL,
+                name TEXT NOT NULL,
+                description TEXT DEFAULT '',
+                category TEXT DEFAULT 'Packaged Drinking Water',
+                unit TEXT DEFAULT 'Carton',
+                hsn_code TEXT DEFAULT '22011010',
+                b2b_price REAL NOT NULL DEFAULT 0,
+                b2c_price REAL NOT NULL DEFAULT 0,
+                gst_rate REAL NOT NULL DEFAULT 18,
+                delivery_cost REAL NOT NULL DEFAULT 0,
+                stock_qty INTEGER NOT NULL DEFAULT 0,
+                reserved_qty INTEGER NOT NULL DEFAULT 0,
+                low_stock_threshold INTEGER NOT NULL DEFAULT 10,
+                is_active INTEGER NOT NULL DEFAULT 1,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS stock_ledger (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                product_id INTEGER NOT NULL,
+                change_type TEXT NOT NULL CHECK(change_type IN ({allowed_sql})),
+                qty_delta INTEGER NOT NULL,
+                reserved_delta INTEGER NOT NULL DEFAULT 0,
+                balance_after INTEGER NOT NULL,
+                reserved_after INTEGER NOT NULL,
+                reference_type TEXT DEFAULT '',
+                reference_id TEXT DEFAULT '',
+                note TEXT DEFAULT '',
+                created_at TEXT NOT NULL,
+                FOREIGN KEY (product_id) REFERENCES products(id)
+            );
+
+            CREATE TABLE IF NOT EXISTS bills (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                bill_number TEXT UNIQUE NOT NULL,
+                bill_type TEXT NOT NULL CHECK(bill_type IN ('B2B', 'B2C')),
+                customer_id INTEGER,
+                customer_name TEXT NOT NULL,
+                customer_phone TEXT DEFAULT '',
+                customer_email TEXT DEFAULT '',
+                customer_address TEXT DEFAULT '',
+                customer_gstin TEXT DEFAULT '',
+                customer_state TEXT DEFAULT 'Haryana',
+                bill_date TEXT NOT NULL,
+                due_date TEXT DEFAULT '',
+                subtotal REAL NOT NULL DEFAULT 0,
+                gst_total REAL NOT NULL DEFAULT 0,
+                cgst_total REAL NOT NULL DEFAULT 0,
+                sgst_total REAL NOT NULL DEFAULT 0,
+                igst_total REAL NOT NULL DEFAULT 0,
+                delivery_cost REAL NOT NULL DEFAULT 0,
+                label_printing_cost REAL NOT NULL DEFAULT 0,
+                discount_amount REAL NOT NULL DEFAULT 0,
+                grand_total REAL NOT NULL DEFAULT 0,
+                payment_status TEXT NOT NULL DEFAULT 'UNPAID' CHECK(payment_status IN ('PAID', 'PARTIAL', 'UNPAID')),
+                amount_received REAL NOT NULL DEFAULT 0,
+                payment_mode TEXT DEFAULT 'Cash',
+                delivery_status TEXT NOT NULL DEFAULT 'PENDING' CHECK(delivery_status IN ('PENDING', 'OUT_FOR_DELIVERY', 'DELIVERED')),
+                delivery_otp TEXT NOT NULL,
+                delivery_confirmation_method TEXT DEFAULT '',
+                delivery_boy_name TEXT DEFAULT '',
+                paper_bill_ref TEXT DEFAULT '',
+                delivered_at TEXT DEFAULT '',
+                notes TEXT DEFAULT '',
+                public_token TEXT UNIQUE NOT NULL,
+                order_id INTEGER,
+                created_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS bill_items (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                bill_id INTEGER NOT NULL,
+                product_id INTEGER,
+                sku TEXT DEFAULT '',
+                item_name TEXT NOT NULL,
+                hsn_code TEXT DEFAULT '',
+                unit TEXT DEFAULT 'Unit',
+                qty INTEGER NOT NULL,
+                unit_price REAL NOT NULL,
+                gst_rate REAL NOT NULL DEFAULT 0,
+                gst_amount REAL NOT NULL DEFAULT 0,
+                line_total REAL NOT NULL,
+                FOREIGN KEY (bill_id) REFERENCES bills(id) ON DELETE CASCADE
+            );
+
+            CREATE TABLE IF NOT EXISTS imported_sales_summaries (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                invoice_number TEXT NOT NULL UNIQUE,
+                invoice_date TEXT NOT NULL,
+                contact_name TEXT NOT NULL,
+                amount REAL NOT NULL DEFAULT 0,
+                remaining_amount REAL NOT NULL DEFAULT 0,
+                invoice_status TEXT NOT NULL DEFAULT '',
+                due_date TEXT DEFAULT '',
+                invoice_link TEXT DEFAULT '',
+                payment_type TEXT DEFAULT '',
+                party_category TEXT DEFAULT '',
+                created_by TEXT DEFAULT '',
+                source_file TEXT NOT NULL,
+                imported_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS imported_sales_invoice_details (
+                summary_id INTEGER PRIMARY KEY,
+                pdf_path TEXT NOT NULL DEFAULT '',
+                details_json TEXT NOT NULL,
+                extracted_at TEXT NOT NULL,
+                FOREIGN KEY (summary_id) REFERENCES imported_sales_summaries(id) ON DELETE CASCADE
+            );
+
+            CREATE TABLE IF NOT EXISTS client_orders (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                order_number TEXT UNIQUE NOT NULL,
+                client_user_id INTEGER NOT NULL,
+                client_name TEXT NOT NULL,
+                client_company TEXT DEFAULT '',
+                client_phone TEXT DEFAULT '',
+                client_gstin TEXT DEFAULT '',
+                delivery_address TEXT DEFAULT '',
+                subtotal REAL NOT NULL DEFAULT 0,
+                gst_total REAL NOT NULL DEFAULT 0,
+                delivery_cost REAL NOT NULL DEFAULT 0,
+                grand_total REAL NOT NULL DEFAULT 0,
+                status TEXT NOT NULL DEFAULT 'PENDING' CHECK(status IN ('PENDING', 'ACCEPTED', 'REJECTED', 'CANCELLED')),
+                delivery_status TEXT NOT NULL DEFAULT 'PENDING' CHECK(delivery_status IN ('PENDING', 'OUT_FOR_DELIVERY', 'DELIVERED')),
+                delivery_otp TEXT NOT NULL,
+                delivery_confirmation_method TEXT DEFAULT '',
+                delivery_boy_name TEXT DEFAULT '',
+                paper_bill_ref TEXT DEFAULT '',
+                delivered_at TEXT DEFAULT '',
+                bill_id INTEGER,
+                notes TEXT DEFAULT '',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                FOREIGN KEY (client_user_id) REFERENCES users(id)
+            );
+
+            CREATE TABLE IF NOT EXISTS client_order_items (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                order_id INTEGER NOT NULL,
+                product_id INTEGER NOT NULL,
+                sku TEXT NOT NULL,
+                item_name TEXT NOT NULL,
+                qty INTEGER NOT NULL,
+                unit_price REAL NOT NULL,
+                gst_rate REAL NOT NULL DEFAULT 0,
+                delivery_cost REAL NOT NULL DEFAULT 0,
+                line_total REAL NOT NULL,
+                FOREIGN KEY (order_id) REFERENCES client_orders(id) ON DELETE CASCADE,
+                FOREIGN KEY (product_id) REFERENCES products(id)
+            );
+
+            CREATE TABLE IF NOT EXISTS quotations (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                quote_number TEXT UNIQUE NOT NULL,
+                customer_name TEXT NOT NULL,
+                customer_company TEXT DEFAULT '',
+                customer_phone TEXT DEFAULT '',
+                customer_email TEXT DEFAULT '',
+                customer_address TEXT DEFAULT '',
+                customer_gstin TEXT DEFAULT '',
+                quote_type TEXT NOT NULL DEFAULT 'B2B' CHECK(quote_type IN ('B2B', 'B2C')),
+                quote_date TEXT NOT NULL,
+                valid_until TEXT DEFAULT '',
+                subtotal REAL NOT NULL DEFAULT 0,
+                gst_total REAL NOT NULL DEFAULT 0,
+                delivery_cost REAL NOT NULL DEFAULT 0,
+                label_printing_cost REAL NOT NULL DEFAULT 0,
+                grand_total REAL NOT NULL DEFAULT 0,
+                status TEXT NOT NULL DEFAULT 'SENT' CHECK(status IN ('DRAFT', 'SENT', 'ACCEPTED', 'CONVERTED', 'EXPIRED')),
+                notes TEXT DEFAULT '',
+                public_token TEXT UNIQUE NOT NULL,
+                converted_bill_id INTEGER,
+                created_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS quotation_items (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                quotation_id INTEGER NOT NULL,
+                product_id INTEGER,
+                sku TEXT DEFAULT '',
+                item_name TEXT NOT NULL,
+                unit TEXT DEFAULT 'Carton',
+                qty INTEGER NOT NULL,
+                unit_price REAL NOT NULL,
+                gst_rate REAL NOT NULL DEFAULT 0,
+                gst_amount REAL NOT NULL DEFAULT 0,
+                line_total REAL NOT NULL,
+                FOREIGN KEY (quotation_id) REFERENCES quotations(id) ON DELETE CASCADE
+            );
+
+            CREATE TABLE IF NOT EXISTS manufacturer_costs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                manufacturer_name TEXT NOT NULL,
+                invoice_number TEXT DEFAULT '',
+                cost_type TEXT NOT NULL DEFAULT 'One-Time Label Printing',
+                description TEXT NOT NULL,
+                amount REAL NOT NULL,
+                cost_date TEXT NOT NULL,
+                client_name TEXT DEFAULT '',
+                billed_to_client INTEGER DEFAULT 0,
+                linked_bill_id INTEGER,
+                notes TEXT DEFAULT '',
+                created_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS purchase_invoices (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                purchase_number TEXT UNIQUE NOT NULL,
+                supplier_invoice_no TEXT DEFAULT '',
+                supplier_id INTEGER,
+                supplier_name TEXT NOT NULL,
+                supplier_phone TEXT DEFAULT '',
+                supplier_gstin TEXT DEFAULT '',
+                supplier_state TEXT DEFAULT 'Haryana',
+                supplier_address TEXT DEFAULT '',
+                purchase_date TEXT NOT NULL,
+                due_date TEXT DEFAULT '',
+                subtotal REAL NOT NULL DEFAULT 0,
+                gst_total REAL NOT NULL DEFAULT 0,
+                cgst_total REAL NOT NULL DEFAULT 0,
+                sgst_total REAL NOT NULL DEFAULT 0,
+                igst_total REAL NOT NULL DEFAULT 0,
+                delivery_cost REAL NOT NULL DEFAULT 0,
+                other_charges REAL NOT NULL DEFAULT 0,
+                discount_amount REAL NOT NULL DEFAULT 0,
+                grand_total REAL NOT NULL DEFAULT 0,
+                payment_status TEXT NOT NULL DEFAULT 'UNPAID' CHECK(payment_status IN ('PAID', 'PARTIAL', 'UNPAID')),
+                amount_paid REAL NOT NULL DEFAULT 0,
+                payment_mode TEXT DEFAULT 'Bank Transfer',
+                notes TEXT DEFAULT '',
+                source_scan_json TEXT DEFAULT '',
+                created_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS purchase_items (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                purchase_id INTEGER NOT NULL,
+                product_id INTEGER,
+                sku TEXT DEFAULT '',
+                item_name TEXT NOT NULL,
+                hsn_code TEXT DEFAULT '',
+                unit TEXT DEFAULT 'Unit',
+                qty INTEGER NOT NULL,
+                unit_price REAL NOT NULL,
+                gst_rate REAL NOT NULL DEFAULT 0,
+                gst_amount REAL NOT NULL DEFAULT 0,
+                line_total REAL NOT NULL,
+                FOREIGN KEY (purchase_id) REFERENCES purchase_invoices(id) ON DELETE CASCADE
+            );
+
+            CREATE TABLE IF NOT EXISTS payments_out (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                payment_number TEXT UNIQUE NOT NULL,
+                supplier_id INTEGER,
+                supplier_name TEXT NOT NULL,
+                purchase_id INTEGER,
+                payment_date TEXT NOT NULL,
+                amount REAL NOT NULL,
+                discount_amount REAL NOT NULL DEFAULT 0,
+                payment_mode TEXT DEFAULT 'Bank Transfer',
+                reference_no TEXT DEFAULT '',
+                notes TEXT DEFAULT '',
+                created_at TEXT NOT NULL,
+                FOREIGN KEY (purchase_id) REFERENCES purchase_invoices(id) ON DELETE SET NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS expenses (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                expense_number TEXT UNIQUE NOT NULL,
+                expense_date TEXT NOT NULL,
+                category TEXT NOT NULL DEFAULT 'General',
+                party_name TEXT DEFAULT '',
+                party_gstin TEXT DEFAULT '',
+                original_invoice_no TEXT DEFAULT '',
+                with_gst INTEGER NOT NULL DEFAULT 0,
+                subtotal REAL NOT NULL DEFAULT 0,
+                gst_rate REAL NOT NULL DEFAULT 0,
+                gst_amount REAL NOT NULL DEFAULT 0,
+                total_amount REAL NOT NULL DEFAULT 0,
+                payment_mode TEXT DEFAULT 'Cash',
+                payment_status TEXT NOT NULL DEFAULT 'PAID' CHECK(payment_status IN ('PAID', 'UNPAID')),
+                notes TEXT DEFAULT '',
+                linked_mfg_cost_id INTEGER,
+                created_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS sync_log (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                device_id TEXT NOT NULL,
+                client_op_id TEXT UNIQUE NOT NULL,
+                entity_type TEXT NOT NULL,
+                temp_number TEXT DEFAULT '',
+                assigned_number TEXT DEFAULT '',
+                status TEXT NOT NULL CHECK(status IN ('APPLIED', 'CONFLICT_RESOLVED', 'REJECTED')),
+                note TEXT DEFAULT '',
+                created_at TEXT NOT NULL
+            );
+            """
+        )
+
+        # Safe column & constraint migrations for existing local DBs
+        _migrate_stock_ledger_check(conn)
+
+        bill_cols = {r[1] for r in conn.execute("PRAGMA table_info(bills)").fetchall()}
+        if "previous_balance" not in bill_cols:
+            conn.execute("ALTER TABLE bills ADD COLUMN previous_balance REAL NOT NULL DEFAULT 0")
+        if "total_balance" not in bill_cols:
+            conn.execute("ALTER TABLE bills ADD COLUMN total_balance REAL NOT NULL DEFAULT 0")
+        if "due_date" not in bill_cols:
+            conn.execute("ALTER TABLE bills ADD COLUMN due_date TEXT DEFAULT ''")
+        if "amount_received" not in bill_cols:
+            conn.execute("ALTER TABLE bills ADD COLUMN amount_received REAL NOT NULL DEFAULT 0")
+
+        cust_cols = {r[1] for r in conn.execute("PRAGMA table_info(customers)").fetchall()}
+        if "party_role" not in cust_cols:
+            conn.execute("ALTER TABLE customers ADD COLUMN party_role TEXT NOT NULL DEFAULT 'CUSTOMER'")
+
+        defaults = {
+            "business_name": "Vanya Traders",
+            "brand_name": "VanyaSure",
+            "business_address": "Nagar Mansion, Street No. 4, Hanuman Nagar, Bharat Colony, Sector-87",
+            "business_city": "Faridabad",
+            "business_pincode": "121002",
+            "business_phone": "8510802777",
+            "business_email": "vanyatraders.co@gmail.com",
+            "business_gstin": "06AYBPN9942K1ZY",
+            "business_pan": "AYBPN9942K",
+            "business_state": "Haryana",
+            "gst_registered": "Yes",
+            "business_type": "Distributor",
+            "industry_type": "FMCG",
+            "registration_type": "Sole Proprietorship",
+            "enable_einvoicing": "0",
+            "enable_tds": "0",
+            "enable_tcs": "0",
+            "show_roadmap_modules": "0",
+            "gemini_api_key": "",
+            "signature_data": "",
+            "bank_account_name": "Vanya Traders",
+            "bank_ifsc": "HDFC0003465",
+            "bank_account_no": "50200095425586",
+            "bank_name": "BHOPANI",
+            "upi_id": "8510802777@hdfcbank",
+            "terms_conditions": "1. Goods once sold will not be taken back or exchanged\n2. All disputes are subject to Faridabad jurisdiction only",
+            "invoice_prefix": "VT/IN/26-27/",
+            "invoice_seq": "1",
+            "purchase_seq": "1",
+            "payout_seq": "1",
+            "expense_seq": "1",
+            "b2b_seq": "1",
+            "b2c_seq": "1",
+            "quote_seq": "1",
+            "order_seq": "1",
+        }
+        for k, v in defaults.items():
+            conn.execute("INSERT OR IGNORE INTO settings(key, value) VALUES (?, ?)", (k, v))
+
+        user_count = conn.execute("SELECT COUNT(*) FROM users").fetchone()[0]
+        if user_count == 0:
+            now = now_iso()
+            conn.execute(
+                """INSERT INTO users(username, password_hash, role, full_name, company_name, phone, email, address, gstin, created_at)
+                   VALUES (?, ?, 'admin', ?, ?, ?, ?, ?, ?, ?)""",
+                (
+                    "admin",
+                    hash_password("admin123"),
+                    "VanyaTraders Admin",
+                    "VanyaTraders",
+                    "+91 7011588082",
+                    "vanyatraders.co@gmail.com",
+                    "Village & P.O. Tigaon, Distt. Faridabad, Haryana - 121101",
+                    "",
+                    now,
+                ),
+            )
+            conn.execute(
+                """INSERT INTO users(username, password_hash, role, full_name, company_name, phone, email, address, gstin, created_at)
+                   VALUES (?, ?, 'client', ?, ?, ?, ?, ?, ?, ?)""",
+                (
+                    "client1",
+                    hash_password("client123"),
+                    "Apex Hospitality Pvt Ltd",
+                    "Apex Hospitality Pvt Ltd",
+                    "+91 9810001122",
+                    "orders@apexhospitality.example",
+                    "Sector 29, Gurugram, Haryana",
+                    "06AABCA1234D1Z5",
+                    now,
+                ),
+            )
+
+        prod_count = conn.execute("SELECT COUNT(*) FROM products").fetchone()[0]
+        if prod_count == 0 and os.environ.get("VANYABILL_SEED_DEMO", "1") == "1":
+            now = now_iso()
+            sample_products = [
+                ("VS-200ML-24", "VanyaSure 200ml Alkaline Water (Case of 24)", "8+ pH Alkaline Packaged Drinking Water - 200ml rectangular PET", "Packaged Drinking Water", "Case", "22011010", 180.0, 220.0, 18.0, 15.0, 120, 20),
+                ("VS-250ML-24", "VanyaSure 250ml Alkaline Water (Case of 24)", "8+ pH Alkaline Packaged Drinking Water - 250ml (6L Master Carton)", "Packaged Drinking Water", "Carton", "22011010", 210.0, 260.0, 18.0, 18.0, 95, 15),
+                ("VS-500ML-24", "VanyaSure 500ml Alkaline Water (Case of 24)", "8+ pH Alkaline Packaged Drinking Water - 500ml", "Packaged Drinking Water", "Carton", "22011010", 240.0, 300.0, 18.0, 20.0, 80, 15),
+                ("VS-1000ML-12", "VanyaSure 1 Litre Alkaline Water (Case of 12)", "8+ pH Alkaline Packaged Drinking Water - 1L", "Packaged Drinking Water", "Carton", "22011010", 220.0, 280.0, 18.0, 20.0, 110, 15),
+            ]
+            for sku, name, desc, cat, unit, hsn, b2b_p, b2c_p, gst, deliv, qty, thresh in sample_products:
+                cur = conn.execute(
+                    """INSERT INTO products(sku, name, description, category, unit, hsn_code, b2b_price, b2c_price, gst_rate, delivery_cost, stock_qty, reserved_qty, low_stock_threshold, created_at, updated_at)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)""",
+                    (sku, name, desc, cat, unit, hsn, b2b_p, b2c_p, gst, deliv, qty, thresh, now, now),
+                )
+                conn.execute(
+                    """INSERT INTO stock_ledger(product_id, change_type, qty_delta, reserved_delta, balance_after, reserved_after, reference_type, reference_id, note, created_at)
+                       VALUES (?, 'ADD', ?, 0, ?, 0, 'INIT', 'SEED', 'Initial opening stock', ?)""",
+                    (cur.lastrowid, qty, qty, now),
+                )
+    finally:
+        conn.close()
+
+
+def next_serial(conn: sqlite3.Connection, seq_key: str, prefix: str) -> str:
+    row = conn.execute("SELECT value FROM settings WHERE key = ?", (seq_key,)).fetchone()
+    num = int(row["value"]) if row else 1
+    conn.execute("INSERT OR REPLACE INTO settings(key, value) VALUES (?, ?)", (seq_key, str(num + 1)))
+    yr = datetime.now().strftime("%Y")
+    return f"{prefix}-{yr}-{num:04d}"
+
+
+def next_invoice_number(conn: sqlite3.Connection) -> str:
+    prefix_row = conn.execute("SELECT value FROM settings WHERE key = 'invoice_prefix'").fetchone()
+    seq_row = conn.execute("SELECT value FROM settings WHERE key = 'invoice_seq'").fetchone()
+    prefix = (prefix_row["value"] if prefix_row and prefix_row["value"] else "VT/IN/26-27/").strip()
+    num = int(seq_row["value"]) if seq_row else 1
+    conn.execute("INSERT OR REPLACE INTO settings(key, value) VALUES ('invoice_seq', ?)", (str(num + 1),))
+    return f"{prefix}{num:04d}"
+
+
+def row_to_dict(row: sqlite3.Row | None) -> dict | None:
+    if row is None:
+        return None
+    return dict(row)
+
+
+def rows_to_list(rows: list[sqlite3.Row]) -> list[dict]:
+    return [dict(r) for r in rows]
