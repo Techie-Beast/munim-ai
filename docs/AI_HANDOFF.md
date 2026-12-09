@@ -11,58 +11,63 @@ Active Branch: `codex/sales-invoice-flow`
 
 - **Start local server:** `./start_mac.sh` (runs `python3 app.py` on `http://127.0.0.1:8080`)
 - **Run syntax checks:**
-  - `python3 -m py_compile app.py scripts/*.py tests/*.py`
-  - `node --check static/app.js`
+  - `python3 -m py_compile app.py vanyabill/*.py scripts/*.py tests/*.py`
+  - `node --check static/js/state.js && node --check static/js/print.js && node --check static/js/main.js && node --check static/js/views/*.js`
 - **Run tests:** `python3 -m unittest discover -s tests -v` (requires loopback socket permission; uses an isolated temp DB)
-- **Local database:** `data/vanyabill.db` (SQLite WAL mode, git-ignored; back up before schema or data migrations)
+- **Local database:** `data/vanyabill.db` (SQLite WAL mode, git-ignored; pre-Step-1 backup at `data/backups/vanyabill_before_step1_20261209.db`)
 
 ---
 
 ## 2. Current Codebase Map
 
-| File | Lines | Responsibility | Notes |
-|---|---:|---|---|
-| `app.py` | 1682 | Monolithic stdlib HTTP server (`ThreadingHTTPServer`), SQLite schema/migrations, auth, REST API | Target for modular split into `vanyabill/` package |
-| `static/index.html` | 15 | Minimal SPA shell | Needs PWA manifest & ES-module script entry |
-| `static/styles.css` | 789 | Desktop + responsive styles | Needs mobile/tablet polish per module |
-| `static/app.js` | 2424 | Monolithic vanilla JS SPA, printable templates, all views | Target for ES-module split (`static/js/...`) |
-| `scripts/import_mybillbook_sales.py` | 131 | Idempotent CSV importer for myBillBook sales summaries | Loaded 786 records into `imported_sales_summaries` |
-| `scripts/import_mybillbook_invoice_pdfs.py` | 430 | `pdftotext`-based PDF parser for myBillBook sales invoices | Parsed 672 PDFs; 114 failed/missing in `mybillbook_invoice_pdf_failures.csv` |
-| `tests/test_app.py` | 105 | End-to-end API workflow test (auth, product, bill, client order, quote, report) | Expand per new module |
+| File | Responsibility | Notes |
+|---|---|---|
+| `app.py` | Thin CLI entrypoint & compatibility exports | Re-exports `vanyabill.*` for `start_mac.sh`, `tests/`, `scripts/` |
+| `vanyabill/db.py` | SQLite connection, schema, safe migrations, serial generators | Includes `stock_ledger` `CHECK` constraint migration & `next_invoice_number` |
+| `vanyabill/auth.py` | PBKDF2 password hashing & bearer session validation | `hash_password`, `verify_password`, `require_auth` |
+| `vanyabill/pdf_extract.py` | Zero-dependency pure-Python PDF layout extractor (with `pdftotext` fallback) | Handles PDF 1.5 `/ObjStm` + `/ToUnicode` CMaps |
+| `vanyabill/routes_sales.py` | `/api/bills`, `/api/quotations`, `/api/public/...` | Unified invoice numbering (`VT/IN/26-27/...`) + GSTIN/toggle B2B/B2C classification |
+| `vanyabill/routes_inventory.py` | `/api/products`, `/api/stock-ledger`, `/api/orders` | Stock reservation, accept/reject client orders, manual stock adjustments |
+| `vanyabill/routes_parties.py` | `/api/customers`, `/api/clients` | Supports `party_role` (`CUSTOMER`, `SUPPLIER`, `BOTH`) and `PUT /api/customers/<id>` |
+| `vanyabill/routes_reports.py` | `/api/reports`, `/api/dashboard`, `/api/manufacturer-costs`, `/api/settings` | Reports + CSV export + settings (`invoice_prefix`, `gemini_api_key`, `show_roadmap_modules`) |
+| `vanyabill/server.py` | `VanyaBillHandler` HTTP server + static ES module MIME serving | Serves `static/` and dispatches `/api/*` |
+| `static/index.html` | SPA entry HTML loading `/js/main.js` as ES module | Clean shell |
+| `static/js/state.js` | Shared reactive state, `api()`, `toast()`, `openModal()`, `copyLink()` | Central client helpers |
+| `static/js/print.js` | Printable tax invoice, paper slip, quotation, and imported PDF views | Includes paise-preserving `numberToIndianWords()` |
+| `static/js/views/*.js` | Focused UI views (`dashboard`, `sales`, `inventory`, `parties`, `reports`, `settings`, `client`) | Unified Sales Invoice composer & clean sidebar |
+| `static/js/main.js` | App shell, navigation, auth, keyboard shortcuts, `window` bindings | Hides unbuilt stubs unless `show_roadmap_modules === "1"` |
+| `scripts/import_mybillbook_sales.py` | Idempotent CSV importer for myBillBook sales summaries | Loaded 786 records into `imported_sales_summaries` |
+| `scripts/import_mybillbook_invoice_pdfs.py` | PDF parser for all 6 myBillBook item table variants | Uses `vanyabill.pdf_extract` (no external binary required) |
+| `scripts/backfill_masters_from_imports.py` | Idempotent master data extractor (`customers`, `products`) + demo cleanup | Populated 136 buyers & 33 products from the 786 PDFs |
+| `tests/test_app.py` | End-to-end API workflow tests | Covers auth, orders, unified invoices, delivery OTP/paper, invoice edit, quotes, reports |
 
 ---
 
 ## 3. Current Database State (`data/vanyabill.db`)
 
-- `settings`: 28 keys (business profile, bank/UPI, sequences `b2b_seq`, `b2c_seq`, `quote_seq`, `order_seq`)
+- `imported_sales_summaries`: **786** sales records
+- `imported_sales_invoice_details`: **786/786** parsed invoice PDFs (`0` missing, `0` empty item lists)
+- `customers`: **136** unique buyers extracted from imported invoices
+- `products`: **33** unique products extracted with HSN, unit, GST%, and latest selling price (`stock_qty = 0` ready for opening stock / purchases)
+- `bills`, `client_orders`, `stock_ledger`: **0** (demo bills/orders cleared for go-live)
 - `users`: 2 seeded accounts (`admin`, `client1`)
-- `customers`: 0 rows (parties UI currently synthesizes invoice-only parties from `bills` + `imported_sales_summaries`)
-- `products`: 4 demo SKUs (`VS-200ML-24`, `VS-250ML-24`, `VS-500ML-24`, `VS-1000ML-12`)
-- `bills` / `bill_items`: 2 demo bills / 4 lines
-- `client_orders` / `client_order_items`: 2 demo orders / 4 lines
-- `imported_sales_summaries`: 786 imported myBillBook sales summaries (`VT/IN/24-25/...` and `VT/IN/25-26/...`)
-- `imported_sales_invoice_details`: 672 parsed invoice PDF payloads (`seller.name = "Vanya Traders"`); **114 missing/failed**
-- `quotations`, `quotation_items`, `manufacturer_costs`: 0 rows
 
 ---
 
-## 4. Known Bugs & Gaps to Fix
+## 4. Completed in Step 1 (2026-12-09)
 
-1. **`stock_ledger` `CHECK` constraint bug on invoice edit:**
-   - `app.py` defines `CHECK(change_type IN ('ADD', 'SALE', 'RESERVE', 'RELEASE', 'ADJUSTMENT'))`.
-   - `PUT /api/bills/<id>` inserts `'INVOICE_EDIT_RESTORE'` and `'INVOICE_EDIT_SALE'`, which fails SQLite's `CHECK` constraint when editing an invoice with product-linked items.
-2. **B2B / B2C split in Sales Invoices:**
-   - Currently split into separate `B2B` and `B2C` creation actions and serials (`B2B-YYYY-0001` vs `B2C-YYYY-0001`).
-   - Target behavior: unified Sales Invoice stream (`VT/IN/...` configurable prefix), auto-marking B2B when buyer has a GSTIN (with manual toggle), defaulting to B2C.
-3. **114 Missing Historical Sales PDFs & Empty Master Tables:**
-   - Source PDFs for the 114 failed invoices exist locally in `~/Downloads/downloaded-invoices`.
-   - `customers` and `products` need to be populated from the 786 imported invoices; demo bills/orders must be cleared after DB backup.
-4. **Unbuilt Sidebar Stubs:**
-   - ~15 myBillBook sidebar entries currently trigger `openUnbuiltModule(...)` toast placeholders.
-   - Phase 1 hides unbuilt stubs behind an optional Settings toggle while building **Purchase Invoices**, **Payment Out**, **Expenses**, **Gemini AI Bill Scan**, and **Offline PWA + Tailscale Sync**.
+1. Built pure-Python PDF layout extractor (`vanyabill/pdf_extract.py`) and updated `scripts/import_mybillbook_invoice_pdfs.py` to handle all 6 myBillBook table formats (`TAX INVOICE` & `BILL OF SUPPLY`, with/without `HSN`, `DISC.`, `TAX`). Imported all **786/786** PDFs from `~/Downloads/downloaded-invoices` with 0 failures and 0 empty item rows.
+2. Backfilled **136** unique customers and **33** unique products via `scripts/backfill_masters_from_imports.py --clear-demo` after backing up `data/vanyabill.db`.
+3. Fixed `stock_ledger.change_type` `CHECK` constraint migration in `vanyabill/db.py` so `PUT /api/bills/<id>` invoice editing works cleanly.
+4. Unified Sales Invoices onto a single configurable sequence (`invoice_prefix` = `VT/IN/26-27/`, `invoice_seq`), auto-marking `B2B` when `customer_gstin` is present (with manual toggle, defaulting to `B2C`), and unified primary Selling Price + optional Wholesale/B2B price.
+5. Modularized backend (`vanyabill/*.py`) and frontend (`static/js/*.js`) and hid unbuilt sidebar stubs behind `show_roadmap_modules` in Settings.
 
 ---
 
-## 5. Agreed Product Decisions (2026-12-09)
+## 5. Next Steps (Step 2 onward)
 
-See [`IMPLEMENTATION_PLAN.md`](./IMPLEMENTATION_PLAN.md) for the step-by-step execution plan and [`FUTURE_REWRITE_ARCHITECTURE.md`](./FUTURE_REWRITE_ARCHITECTURE.md) for the post-validation commercial SaaS rewrite blueprint.
+- **Step 2:** Add `Suppliers` (`party_role`), `Purchase Invoices` (auto-adding stock + input GST), `Payment Out`, `Expenses` (categorized, optional GST, label cost integration), and **Gemini API key** bill/photo scan & autofill (`POST /api/ai/scan-bill`) with mandatory review-before-save.
+- **Step 3:** Add Offline-first PWA (`manifest.json`, `sw.js`, `IndexedDB`) + Tailscale MagicDNS HTTPS setup + two-way Mac sync (`MOB-xxx` temporary numbers reassigned on sync).
+- **Step 4:** Expand Reports (Purchases, Expenses, GST ITC summary), audit mobile/tablet fidelity across every screen, and run full verification.
+
+See [`IMPLEMENTATION_PLAN.md`](./IMPLEMENTATION_PLAN.md) and [`FUTURE_REWRITE_ARCHITECTURE.md`](./FUTURE_REWRITE_ARCHITECTURE.md) for full details.

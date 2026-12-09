@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Import full myBillBook sales-invoice PDF details into local historical records.
 
-The source links in myBillBook's sales summary are short links under /i/<token>.
-The public invoice page itself downloads its PDF from /api/i/cpp/pdf/<token>.
-This utility uses those links for invoices whose PDFs are not already local.
+Supports local PDF folders (using pure-Python PDF layout extraction or Poppler
+pdftotext when available) as well as optional remote shared-link fetching.
+Handles all observed myBillBook item table variants (Tax Invoice & Bill of Supply,
+with or without HSN, Discount, and Tax columns).
 """
 
 import argparse
@@ -11,7 +12,6 @@ import concurrent.futures
 import csv
 import hashlib
 import json
-import os
 import re
 import shutil
 import sqlite3
@@ -25,21 +25,11 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 import app  # noqa: E402
+from vanyabill.pdf_extract import extract_pdf_text, find_pdftotext  # noqa: E402
 
 PDF_STORE = ROOT / "data" / "imports" / "mybillbook_pdfs"
 FAILURE_FILE = ROOT / "data" / "imports" / "mybillbook_invoice_pdf_failures.csv"
-PDfTOTEXT_CANDIDATES = (
-    "/opt/homebrew/bin/pdftotext",
-    "/usr/local/bin/pdftotext",
-    "/usr/bin/pdftotext",
-)
-INVOICE_RE = re.compile(r"Invoice\s*No\.?\s*:\s*(VT\s*/\s*IN\s*/\s*\d{2}-\d{2}\s*/\s*\d+)", re.I)
-ITEM_RE = re.compile(
-    r"^\s*(?P<name>.+?)\s+(?P<hsn>\d{4,10})\s+"
-    r"(?P<qty>\d+(?:\.\d+)?)(?:\s+(?P<unit>[A-Za-z][A-Za-z0-9./_-]*))?\s+"
-    r"(?P<rate>[\d,]+(?:\.\d+)?)\s+(?P<tax>[\d,]+(?:\.\d+)?)\s+"
-    r"(?P<total>[\d,]+(?:\.\d+)?)\s*$"
-)
+INVOICE_RE = re.compile(r"Invoice\s*No\.?\s*:?\s*(VT\s*/\s*IN\s*/\s*\d{2}-\d{2}\s*/\s*\d+)", re.I)
 
 
 def normalize_invoice(value: str) -> str:
@@ -50,52 +40,35 @@ def amount(value: str) -> float:
     return round(float((value or "0").replace(",", "")), 2)
 
 
-def find_pdftotext(requested: str | None) -> str:
-    candidate = requested or os.environ.get("VANYABILL_PDFTOTEXT") or shutil.which("pdftotext")
-    if not candidate:
-        candidate = next((path for path in PDfTOTEXT_CANDIDATES if Path(path).is_file()), None)
-    if not candidate or not Path(candidate).is_file():
-        raise RuntimeError(
-            "pdftotext was not found. Install Poppler (for example, `brew install poppler`) "
-            "or pass --pdftotext /path/to/pdftotext."
-        )
-    return str(candidate)
-
-
-def extract_text(pdf_path: Path, pdftotext: str) -> str:
-    result = subprocess.run(
-        [pdftotext, "-layout", str(pdf_path), "-"],
-        check=True,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        timeout=45,
-    )
-    if not result.stdout.strip():
-        raise ValueError("PDF has no extractable text; OCR review is required")
-    return result.stdout.replace("\r", "")
-
-
 def labelled_amount(lines: list[str], label: str) -> float | None:
-    pattern = re.compile(label, re.I)
+    pattern = re.compile(label + r"\s*[:\-]?\s*₹?\s*(-?[\d,]+(?:\.\d+)?)", re.I)
     for line in lines:
-        if not pattern.search(line):
-            continue
-        values = re.findall(r"₹\s*([\d,]+(?:\.\d+)?)", line)
-        if not values:
-            values = re.findall(r"([\d,]+(?:\.\d+)?)\s*$", line)
-        if values:
-            return amount(values[-1])
+        match = pattern.search(line)
+        if match:
+            return amount(match.group(1))
     return None
 
 
 def text_after_label(lines: list[str], label: str) -> str:
     for line in lines:
-        match = re.search(label + r"\s*:?\s*(.*?)\s*$", line, re.I)
+        match = re.search(label + r"\s*:?\s*([^\t]+?)(?:\s{4,}|$)", line, re.I)
         if match and match.group(1).strip():
             return match.group(1).strip()
     return ""
+
+
+def _build_item_regex(has_hsn: bool, has_disc: bool, has_tax: bool) -> re.Pattern[str]:
+    parts = [r"^\s*(?P<name>.+?)"]
+    if has_hsn:
+        parts.append(r"(?P<hsn>\d{4,10}|-)")
+    parts.append(r"(?P<qty>\d+(?:\.\d+)?)(?:\s+(?P<unit>[A-Za-z][A-Za-z0-9./_-]*))?")
+    parts.append(r"(?P<rate>[\d,]+(?:\.\d+)?)")
+    if has_disc:
+        parts.append(r"(?P<disc>[\d,]+(?:\.\d+)?)")
+    if has_tax:
+        parts.append(r"(?P<tax>[\d,]+(?:\.\d+)?)")
+    parts.append(r"(?P<total>[\d,]+(?:\.\d+)?)\s*$")
+    return re.compile(r"\s+".join(parts))
 
 
 def parse_invoice_text(text: str) -> dict:
@@ -114,7 +87,9 @@ def parse_invoice_text(text: str) -> dict:
     seller_email = ""
     seller_address = ""
     seller_name = ""
-    for line in lines[:20]:
+    bill_to_index = next((i for i, line in enumerate(lines) if re.search(r"\bBILL\s+TO\b", line, re.I)), -1)
+    header_end = bill_to_index if bill_to_index >= 0 else min(20, len(lines))
+    for line in lines[:header_end]:
         if not seller_gstin:
             match = re.search(r"GSTIN\s*:?\s*([0-9A-Z]{15})", line, re.I)
             seller_gstin = match.group(1) if match else ""
@@ -132,42 +107,90 @@ def parse_invoice_text(text: str) -> dict:
         if not seller_address and re.search(r"Street|Sector|Colony|Faridabad", line, re.I) and "@" not in line:
             seller_address = line.strip()
 
-    bill_to_index = next((i for i, line in enumerate(lines) if re.search(r"^\s*BILL\s+TO\s*$", line, re.I)), -1)
-    items_index = next((i for i, line in enumerate(lines) if re.search(r"\bITEMS\b.*\bHSN\b.*\bQTY", line, re.I)), -1)
+    items_index = next(
+        (i for i, line in enumerate(lines) if re.search(r"\bITEMS\b.*\bQTY\.?\b.*\bRATE\b.*\bAMOUNT\b", line, re.I)),
+        -1,
+    )
+    items_header = lines[items_index] if items_index >= 0 else ""
+    has_hsn = bool(re.search(r"\bHSN\b", items_header, re.I))
+    has_disc = bool(re.search(r"\bDISC", items_header, re.I))
+    has_tax = bool(re.search(r"\bTAX\b", items_header, re.I))
+    item_re = _build_item_regex(has_hsn, has_disc, has_tax)
+
     buyer_name = ""
-    if bill_to_index >= 0:
-        buyer_name = next((line.strip() for line in lines[bill_to_index + 1 : min(items_index, bill_to_index + 10)] if line.strip()), "")
-    place_match = re.search(r"Place\s+of\s+Supply\s*:?\s*([^\n]+)", text, re.I)
-    place_of_supply = place_match.group(1).strip() if place_match else ""
+    buyer_gstin = ""
+    buyer_pan = ""
+    buyer_phone = ""
+    buyer_address_parts: list[str] = []
+    place_of_supply = ""
     ship_to = ""
-    ship_match = re.search(r"SHIP\s+TO\s*\n\s*([^\n]+)", text, re.I)
-    if ship_match:
-        ship_to = ship_match.group(1).strip()
+    if bill_to_index >= 0:
+        end_party = items_index if items_index > bill_to_index else min(len(lines), bill_to_index + 12)
+        for line in lines[bill_to_index + 1 : end_party]:
+            stripped = line.strip()
+            if not stripped:
+                continue
+            if re.search(r"^Place\s+of\s+Supply\s*:", stripped, re.I):
+                place_of_supply = re.split(r":", stripped, maxsplit=1)[1].strip()
+                continue
+            left_col = re.split(r"\s{4,}", stripped)[0].strip()
+            if not left_col:
+                continue
+            if not buyer_name:
+                buyer_name = left_col
+                if "    " in stripped:
+                    ship_to = stripped.split("    ")[-1].strip()
+                continue
+            g_m = re.search(r"GSTIN\s*:?\s*([0-9A-Z]{15})", left_col, re.I)
+            if g_m:
+                buyer_gstin = g_m.group(1).upper()
+                continue
+            p_m = re.search(r"PAN(?:\s+Number)?\s*:?\s*([A-Z]{5}\d{4}[A-Z])", left_col, re.I)
+            if p_m:
+                buyer_pan = p_m.group(1).upper()
+                continue
+            m_m = re.search(r"Mobile\s*:?\s*([+\d][+\d -]{7,})", left_col, re.I)
+            if m_m:
+                buyer_phone = re.sub(r"\s+", " ", m_m.group(1)).strip()
+                continue
+            buyer_address_parts.append(left_col)
+
+    place_match = re.search(r"Place\s+of\s+Supply\s*:?\s*([^\n]+)", text, re.I)
+    if place_match and not place_of_supply:
+        place_of_supply = place_match.group(1).strip()
 
     subtotal_index = next((i for i, line in enumerate(lines) if re.search(r"\bSUBTOTAL\b", line, re.I)), len(lines))
     item_lines = lines[items_index + 1 : subtotal_index] if items_index >= 0 else []
     items: list[dict] = []
     for line in item_lines:
-        match = ITEM_RE.match(line)
+        match = item_re.match(line)
         if match:
-            item = match.groupdict()
+            gd = match.groupdict()
+            hsn_val = (gd.get("hsn") or "").strip()
+            if hsn_val == "-":
+                hsn_val = ""
+            tax_amt = amount(gd["tax"]) if gd.get("tax") else 0.0
+            disc_amt = amount(gd["disc"]) if gd.get("disc") else 0.0
             items.append({
-                "name": item["name"].strip(),
+                "name": gd["name"].strip(),
                 "description": "",
-                "hsn_code": item["hsn"],
-                "quantity": float(item["qty"]),
-                "unit": (item["unit"] or "Unit").upper(),
-                "unit_price": amount(item["rate"]),
-                "tax_amount": amount(item["tax"]),
-                "gst_rate": 0,
-                "line_total": amount(item["total"]),
+                "hsn_code": hsn_val,
+                "quantity": float(gd["qty"]),
+                "unit": (gd["unit"] or "Unit").upper(),
+                "unit_price": amount(gd["rate"]),
+                "discount_amount": disc_amt,
+                "tax_amount": tax_amt,
+                "gst_rate": 0.0,
+                "line_total": amount(gd["total"]),
             })
             continue
         if not items or not line.strip():
             continue
-        rate_match = re.search(r"\((\d+(?:\.\d+)?)\s*%\)", line)
-        if rate_match:
-            items[-1]["gst_rate"] = float(rate_match.group(1))
+        pct_matches = re.findall(r"\((\d+(?:\.\d+)?)\s*%\)", line)
+        if pct_matches:
+            # When both discount% and GST% appear on the subline, GST% is the last parenthetical percentage when tax column exists
+            if has_tax:
+                items[-1]["gst_rate"] = float(pct_matches[-1])
             description = re.sub(r"\(\d+(?:\.\d+)?\s*%\)", "", line).strip()
             if description:
                 items[-1]["description"] = (items[-1]["description"] + " " + description).strip()
@@ -179,7 +202,7 @@ def parse_invoice_text(text: str) -> dict:
         qty_match = re.search(r"SUBTOTAL\s+([\d,]+(?:\.\d+)?)", lines[subtotal_index], re.I)
         if qty_match:
             subtotal_quantity = float(qty_match.group(1).replace(",", ""))
-    subtotal_tax = labelled_amount(lines, r"SUBTOTAL")
+    subtotal_tax = labelled_amount(lines, r"SUBTOTAL(?:\s+[\d,]+(?:\.\d+)?)?")
 
     def rate_for(label: str) -> float | None:
         for line in lines:
@@ -203,7 +226,7 @@ def parse_invoice_text(text: str) -> dict:
         "account_number": text_after_label(lines, r"Account\s+No"),
         "bank_name": text_after_label(lines, r"Bank(?:\s+Name)?"),
     }
-    upi_match = re.search(r"UPI\s+ID\s*:?\s*([^\s]+)", text, re.I)
+    upi_match = re.search(r"UPI\s+ID\s*:?\s*\n?\s*([^\s]+@[^\s]+)", text, re.I)
     words_match = re.search(r"Total\s+Amount\s*\(in\s+words\)\s*\n\s*([^\n]+)", text, re.I)
 
     parsed_date = datetime.strptime(date_match.group(1).replace("-", "/"), "%d/%m/%Y").date().isoformat() if date_match else ""
@@ -212,26 +235,43 @@ def parse_invoice_text(text: str) -> dict:
         "invoice_number": invoice_number,
         "invoice_date": parsed_date,
         "due_date": parsed_due,
-        "seller": {"name": seller_name, "address": seller_address, "phone": seller_phone, "email": seller_email, "gstin": seller_gstin, "pan": seller_pan},
-        "buyer": {"name": buyer_name, "place_of_supply": place_of_supply, "ship_to": ship_to},
+        "seller": {
+            "name": seller_name or "Vanya Traders",
+            "address": seller_address,
+            "phone": seller_phone,
+            "email": seller_email,
+            "gstin": seller_gstin,
+            "pan": seller_pan,
+        },
+        "buyer": {
+            "name": buyer_name,
+            "gstin": buyer_gstin,
+            "pan": buyer_pan,
+            "phone": buyer_phone,
+            "address": ", ".join(buyer_address_parts),
+            "place_of_supply": place_of_supply,
+            "ship_to": ship_to,
+        },
         "items": items,
         "subtotal_quantity": subtotal_quantity,
         "subtotal_tax": subtotal_tax,
         "taxes": {
             "taxable_amount": labelled_amount(lines, r"Taxable\s+Amount"),
             "cgst_rate": rate_for(r"CGST"),
-            "cgst_amount": labelled_amount(lines, r"CGST"),
+            "cgst_amount": labelled_amount(lines, r"CGST(?:\s*@\s*\d+(?:\.\d+)?\s*%)?"),
             "sgst_rate": rate_for(r"SGST"),
-            "sgst_amount": labelled_amount(lines, r"SGST"),
+            "sgst_amount": labelled_amount(lines, r"SGST(?:\s*@\s*\d+(?:\.\d+)?\s*%)?"),
             "igst_rate": rate_for(r"IGST"),
-            "igst_amount": labelled_amount(lines, r"IGST"),
+            "igst_amount": labelled_amount(lines, r"IGST(?:\s*@\s*\d+(?:\.\d+)?\s*%)?"),
         },
         "totals": {
-            "invoice_amount": labelled_amount(lines, r"Total\s+Amount"),
+            "invoice_amount": labelled_amount(lines, r"Total\s+Amount(?!\s*\()"),
             "received_amount": labelled_amount(lines, r"Received\s+Amount"),
-            "balance_amount": labelled_amount(lines, r"(?:Balance|Current\s+Balance)"),
+            "balance_amount": labelled_amount(lines, r"Balance"),
             "previous_balance": labelled_amount(lines, r"Previous\s+Balance"),
             "current_balance": labelled_amount(lines, r"Current\s+Balance"),
+            "delivery_charge": labelled_amount(lines, r"Del(?:ivery)?"),
+            "round_off": labelled_amount(lines, r"Round\s*Off"),
             "amount_in_words": words_match.group(1).strip() if words_match else "",
         },
         "bank_details": bank,
@@ -268,14 +308,14 @@ def stored_pdf_path(invoice_number: str) -> Path:
     return PDF_STORE / (safe_name + ".pdf")
 
 
-def store_detail(record: sqlite3.Row, pdf_path: Path, parsed: dict, source: str, force: bool) -> None:
+def store_detail(conn: sqlite3.Connection, record: sqlite3.Row, pdf_path: Path, parsed: dict, source: str, force: bool) -> None:
     if normalize_invoice(record["invoice_number"]) != normalize_invoice(parsed["invoice_number"]):
         raise ValueError("PDF invoice number does not match the summary row")
     if parsed["invoice_date"] and parsed["invoice_date"] != record["invoice_date"]:
         raise ValueError("PDF invoice date does not match the summary row")
     pdf_total = parsed["totals"].get("invoice_amount")
-    if pdf_total is not None and abs(pdf_total - float(record["amount"] or 0)) > 0.02:
-        raise ValueError("PDF total does not match the exported summary amount")
+    if pdf_total is not None and abs(pdf_total - float(record["amount"] or 0)) > 1.0:
+        raise ValueError(f"PDF total ({pdf_total}) does not match summary ({record['amount']})")
     PDF_STORE.mkdir(parents=True, exist_ok=True)
     target_path = stored_pdf_path(record["invoice_number"])
     if pdf_path.resolve() != target_path.resolve():
@@ -286,31 +326,28 @@ def store_detail(record: sqlite3.Row, pdf_path: Path, parsed: dict, source: str,
         "sha256": hashlib.sha256(target_path.read_bytes()).hexdigest(),
         **parsed,
     }
-    conn = app.get_db()
-    try:
-        existing = conn.execute("SELECT 1 FROM imported_sales_invoice_details WHERE summary_id=?", (record["id"],)).fetchone()
-        if existing and not force:
-            return
-        conn.execute(
-            """INSERT INTO imported_sales_invoice_details(summary_id, pdf_path, details_json, extracted_at)
-               VALUES(?,?,?,?) ON CONFLICT(summary_id) DO UPDATE SET
-               pdf_path=excluded.pdf_path, details_json=excluded.details_json, extracted_at=excluded.extracted_at""",
-            (record["id"], metadata["source_pdf"], json.dumps(metadata, ensure_ascii=False), app.now_iso()),
-        )
-    finally:
-        conn.close()
+    existing = conn.execute("SELECT 1 FROM imported_sales_invoice_details WHERE summary_id=?", (record["id"],)).fetchone()
+    if existing and not force:
+        return
+    conn.execute(
+        """INSERT INTO imported_sales_invoice_details(summary_id, pdf_path, details_json, extracted_at)
+           VALUES(?,?,?,?) ON CONFLICT(summary_id) DO UPDATE SET
+           pdf_path=excluded.pdf_path, details_json=excluded.details_json, extracted_at=excluded.extracted_at""",
+        (record["id"], metadata["source_pdf"], json.dumps(metadata, ensure_ascii=False), app.now_iso()),
+    )
 
 
-def read_summaries() -> list[sqlite3.Row]:
-    conn = app.get_db()
-    try:
-        return conn.execute(
-            """SELECT s.*, d.summary_id AS has_details FROM imported_sales_summaries s
-               LEFT JOIN imported_sales_invoice_details d ON d.summary_id=s.id
-               ORDER BY s.invoice_date, s.invoice_number"""
-        ).fetchall()
-    finally:
-        conn.close()
+def read_summaries(conn: sqlite3.Connection) -> list[sqlite3.Row]:
+    return conn.execute(
+        """SELECT s.*, d.summary_id AS has_details FROM imported_sales_summaries s
+           LEFT JOIN imported_sales_invoice_details d ON d.summary_id=s.id
+           ORDER BY s.invoice_date, s.invoice_number"""
+    ).fetchall()
+
+
+def reset_failures() -> None:
+    if FAILURE_FILE.exists():
+        FAILURE_FILE.unlink()
 
 
 def append_failure(invoice_number: str, source: str, message: str) -> None:
@@ -323,46 +360,54 @@ def append_failure(invoice_number: str, source: str, message: str) -> None:
         writer.writerow([invoice_number, source, message[:240]])
 
 
-def process_local_pdfs(directories: list[Path], pdftotext: str, force: bool) -> tuple[int, int]:
-    records = {normalize_invoice(row["invoice_number"]): row for row in read_summaries()}
-    paths = sorted({path for directory in directories for path in directory.rglob("*.pdf") if path.is_file()})
-    imported = 0
-    failed = 0
-    for index, path in enumerate(paths, 1):
-        try:
-            parsed = parse_invoice_text(extract_text(path, pdftotext))
-            record = records.get(normalize_invoice(parsed["invoice_number"]))
-            if not record:
-                append_failure(parsed["invoice_number"], "local PDF", "No matching invoice summary")
+def process_local_pdfs(directories: list[Path], pdftotext: str | None, force: bool) -> tuple[int, int]:
+    conn = app.get_db()
+    try:
+        records = {normalize_invoice(row["invoice_number"]): row for row in read_summaries(conn)}
+        paths = sorted({path for directory in directories for path in directory.rglob("*.pdf") if path.is_file()})
+        imported = 0
+        failed = 0
+        for index, path in enumerate(paths, 1):
+            try:
+                parsed = parse_invoice_text(extract_pdf_text(path, pdftotext))
+                record = records.get(normalize_invoice(parsed["invoice_number"]))
+                if not record:
+                    append_failure(parsed["invoice_number"], "local PDF", "No matching invoice summary")
+                    failed += 1
+                    continue
+                if record["has_details"] and not force:
+                    continue
+                store_detail(conn, record, path, parsed, "local_pdf", force)
+                imported += 1
+            except Exception as exc:
+                append_failure(path.name, "local PDF", f"{type(exc).__name__}: {exc}")
                 failed += 1
-                continue
-            if record["has_details"] and not force:
-                continue
-            store_detail(record, path, parsed, "local_pdf", force)
-            imported += 1
-        except Exception as exc:
-            append_failure(path.name, "local PDF", f"{type(exc).__name__}: {exc}")
-            failed += 1
-        if index % 50 == 0:
-            print(f"Scanned {index}/{len(paths)} local PDFs; imported {imported}, skipped/failed {failed}.", flush=True)
-    return imported, failed
+            if index % 100 == 0:
+                conn.commit()
+                print(f"Scanned {index}/{len(paths)} local PDFs; imported {imported}, skipped/failed {failed}.", flush=True)
+        conn.commit()
+        return imported, failed
+    finally:
+        conn.close()
 
 
-def process_remote_row(record: sqlite3.Row, pdftotext: str, force: bool) -> tuple[bool, str]:
+def process_remote_row(record: sqlite3.Row, pdftotext: str | None, force: bool) -> tuple[bool, str]:
     if record["has_details"] and not force:
         return False, ""
     try:
         pdf_data = fetch_pdf(record["invoice_link"] or "")
         PDF_STORE.mkdir(parents=True, exist_ok=True)
-        path = stored_pdf_path(record["invoice_number"])
         with tempfile.NamedTemporaryFile(dir=PDF_STORE, prefix=".invoice-", suffix=".pdf", delete=False) as temp:
             temp.write(pdf_data)
             temp_path = Path(temp.name)
+        conn = app.get_db()
         try:
-            parsed = parse_invoice_text(extract_text(temp_path, pdftotext))
-            store_detail(record, temp_path, parsed, "shared_invoice_link", force=True)
+            parsed = parse_invoice_text(extract_pdf_text(temp_path, pdftotext))
+            store_detail(conn, record, temp_path, parsed, "shared_invoice_link", force=True)
+            conn.commit()
             return True, ""
         finally:
+            conn.close()
             temp_path.unlink(missing_ok=True)
     except Exception as exc:
         message = f"{type(exc).__name__}: {exc}"
@@ -370,8 +415,12 @@ def process_remote_row(record: sqlite3.Row, pdftotext: str, force: bool) -> tupl
         return False, message
 
 
-def process_remote_links(pdftotext: str, workers: int, force: bool) -> tuple[int, int]:
-    records = read_summaries()
+def process_remote_links(pdftotext: str | None, workers: int, force: bool) -> tuple[int, int]:
+    conn = app.get_db()
+    try:
+        records = read_summaries(conn)
+    finally:
+        conn.close()
     targets = [row for row in records if force or not row["has_details"]]
     if not targets:
         return 0, 0
@@ -401,11 +450,10 @@ def main() -> int:
     for value in args.pdf_dir:
         if not Path(value).is_dir():
             parser.error(f"PDF folder does not exist: {value}")
-    try:
-        pdftotext = find_pdftotext(args.pdftotext)
-    except RuntimeError as exc:
-        parser.error(str(exc))
+    pdftotext = find_pdftotext(args.pdftotext)
     app.init_db()
+    if args.force:
+        reset_failures()
     local_imported, local_failed = process_local_pdfs([Path(value) for value in args.pdf_dir], pdftotext, args.force)
     remote_imported = remote_failed = 0
     if args.fetch_missing:

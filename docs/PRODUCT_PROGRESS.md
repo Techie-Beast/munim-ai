@@ -130,12 +130,19 @@ The user enabled paid access and authorized continued read-only inspection. Seve
 - Added the top-right keyboard-help panel and Alt shortcut map from the reference. Shortcuts route to implemented local flows where available; unbuilt transaction modules currently keep their “will be matched later” placeholder behavior.
 - Compared the local list visually against the paid reference. No invoice records were edited or saved. Manual visual review only; no automated tests were added or run.
 
-### Current plan and next actions
+## Step 1 completed (2026-12-09)
 
-1. Complete the missing 114 sales PDF imports from `~/Downloads/downloaded-invoices`, backfill unique Customers and Products from the 786 imported sales invoices into `customers` and `products`, and clear demo bills/orders after backing up `data/vanyabill.db`.
-2. Unify Sales Invoices (single configurable sequence, GSTIN/manual B2B toggle defaulting to B2C, single primary selling price with optional wholesale override) and fix the `stock_ledger` `CHECK` constraint bug on invoice edits.
-3. Modularize `app.py` and `static/app.js` cleanly; hide unbuilt myBillBook stubs behind an optional Settings toggle while keeping active personal-use modules (Sales, Quotations, Purchases, Payment Out, Expenses, Parties, Inventory, Reports, Client Orders, Delivery OTP/Paper Bill, Label Costs, Settings).
-4. Add Gemini API key-powered Purchase/Expense bill scan & autofill (with review-before-save and local PDF fallback), plus Offline-First PWA (`IndexedDB` + Service Worker) synced with Mac over Tailscale HTTPS.
+- Built zero-dependency PDF extractor (`vanyabill/pdf_extract.py`) and updated `scripts/import_mybillbook_invoice_pdfs.py` to parse all 6 myBillBook PDF table variants; imported **786/786** sales invoice PDFs with full item lines (`0` missing, `0` empty item lists).
+- Created `scripts/backfill_masters_from_imports.py`: backed up `data/vanyabill.db`, cleared demo bills/orders/SKUs, and backfilled **136** unique customers and **33** unique products.
+- Fixed `stock_ledger` `CHECK` constraint migration (`INVOICE_EDIT_RESTORE`, `INVOICE_EDIT_SALE`, `PURCHASE`, `PURCHASE_EDIT`), unified Sales Invoices (`VT/IN/26-27/0001` configurable prefix, GSTIN/toggle B2B/B2C auto-classification), and split `app.py` and `static/app.js` into modular `vanyabill/` and `static/js/` packages.
+- Verified `py_compile`, `node --check`, `python3 -m unittest discover -s tests -v` (passing), and live server smoke checks against the migrated database.
+
+### Next actions (Step 2)
+
+1. Build **Purchase Invoices** (stock increment + input GST), **Payment Out**, **Expenses**, and Supplier support in Parties.
+2. Connect **Gemini API key** Purchase/Expense bill scan & autofill (`POST /api/ai/scan-bill`) with review-before-save and local PDF fallback.
+3. Implement Offline-first PWA (`IndexedDB` + Service Worker) and Tailscale HTTPS Mac two-way sync (Step 3).
+4. Expand Reports and audit mobile/tablet fidelity across every module (Step 4).
 
 See [`IMPLEMENTATION_PLAN.md`](./IMPLEMENTATION_PLAN.md), [`AI_HANDOFF.md`](./AI_HANDOFF.md), and [`FUTURE_REWRITE_ARCHITECTURE.md`](./FUTURE_REWRITE_ARCHITECTURE.md) for full details.
 

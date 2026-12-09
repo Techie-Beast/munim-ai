@@ -57,9 +57,9 @@ class TestVanyaBill(unittest.TestCase):
         self.assertEqual(p1_after["reserved_qty"], 10)
         self.assertEqual(p1_after["available_qty"], init_stock - 10)
 
-        # 4. Admin accepts order -> main stock deducted, reservation released, B2B bill created
+        # 4. Admin accepts order -> main stock deducted, reservation released, unified Sales Invoice created (B2B via GSTIN)
         _, acc = self.req("POST", f"/api/orders/{ord_res['order_id']}/accept", {}, token=adm_tok)
-        self.assertTrue(acc["bill_number"].startswith("B2B-"))
+        self.assertTrue(acc["bill_number"].startswith("VT/IN/"))
         _, prods_after_acc = self.req("GET", "/api/products", token=adm_tok)
         p1_acc = [x for x in prods_after_acc["products"] if x["id"] == p1["id"]][0]
         self.assertEqual(p1_acc["stock_qty"], init_stock - 10)
@@ -73,16 +73,25 @@ class TestVanyaBill(unittest.TestCase):
         _, deliv = self.req("POST", f"/api/bills/{acc['bill_id']}/confirm-delivery", {"method": "OTP", "otp": ord_res["delivery_otp"]}, token=adm_tok)
         self.assertTrue(deliv["ok"])
 
-        # 7. Create separate B2C bill without GSTIN & with Paper Bill confirmation
+        # 7. Create unified bill without GSTIN (defaults to B2C) & confirm via Paper Bill, then edit invoice qty
         _, b2c = self.req("POST", "/api/bills", {
-            "bill_type": "B2C",
             "customer_name": "Walk-in Customer",
             "label_printing_cost": 500.0,
             "items": [{"product_id": p1["id"], "qty": 2, "unit_price": p1["b2c_price"], "gst_rate": p1["gst_rate"]}],
         }, token=adm_tok)
-        self.assertTrue(b2c["bill_number"].startswith("B2C-"))
+        self.assertTrue(b2c["bill_number"].startswith("VT/IN/"))
         _, paper_ok = self.req("POST", f"/api/bills/{b2c['id']}/confirm-delivery", {"method": "PAPER_BILL", "delivery_boy_name": "Ramesh", "paper_bill_ref": "PB-101"}, token=adm_tok)
         self.assertTrue(paper_ok["ok"])
+        _, edit_res = self.req("PUT", f"/api/bills/{b2c['id']}", {
+            "customer_name": "Walk-in Customer",
+            "customer_gstin": "06AABCU9603R1ZM",
+            "label_printing_cost": 500.0,
+            "items": [{"product_id": p1["id"], "qty": 3, "unit_price": p1["b2b_price"], "gst_rate": p1["gst_rate"]}],
+        }, token=adm_tok)
+        self.assertTrue(edit_res["ok"])
+        _, prods_after_edit = self.req("GET", "/api/products", token=adm_tok)
+        p1_edit = [x for x in prods_after_edit["products"] if x["id"] == p1["id"]][0]
+        self.assertEqual(p1_edit["stock_qty"], init_stock - 10 - 3)
 
         # 8. Custom quotation for unregistered customer -> public link -> convert to bill
         _, qt = self.req("POST", "/api/quotations", {
