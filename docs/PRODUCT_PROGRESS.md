@@ -132,12 +132,12 @@ The user enabled paid access and authorized continued read-only inspection. Seve
 
 ### Current plan and next actions
 
-1. Refine the local sales invoice create screen against the captured reference, including the customer picker, invoice details, item columns, and small-screen layout; then finish edit/payment and conversion flows.
-2. Inspect gated prompts within their parent flows and recreate those states locally without activating an external plan.
-3. Capture Mira AI's purchase scan review state with synthetic/non-sensitive input; both dashboard scan modes are confirmed, but extraction and review remain open. Inspect AI theme, myCashFlo, and Hissab Kitaab entry points before treating them as parity scope.
-4. Implement each next module with desktop and mobile fidelity together, retain VanyaBill-specific behavior, and update this log as each screen is reviewed.
+1. Complete the missing 114 sales PDF imports from `~/Downloads/downloaded-invoices`, backfill unique Customers and Products from the 786 imported sales invoices into `customers` and `products`, and clear demo bills/orders after backing up `data/vanyabill.db`.
+2. Unify Sales Invoices (single configurable sequence, GSTIN/manual B2B toggle defaulting to B2C, single primary selling price with optional wholesale override) and fix the `stock_ledger` `CHECK` constraint bug on invoice edits.
+3. Modularize `app.py` and `static/app.js` cleanly; hide unbuilt myBillBook stubs behind an optional Settings toggle while keeping active personal-use modules (Sales, Quotations, Purchases, Payment Out, Expenses, Parties, Inventory, Reports, Client Orders, Delivery OTP/Paper Bill, Label Costs, Settings).
+4. Add Gemini API key-powered Purchase/Expense bill scan & autofill (with review-before-save and local PDF fallback), plus Offline-First PWA (`IndexedDB` + Service Worker) synced with Mac over Tailscale HTTPS.
 
-**What I need from the owner now:** to complete the full-detail historical migration, provide the invoice bulk-download archive locally, or confirm the exact company email address and authorize myBillBook to send its invoice documents there. Until then the available summary history is imported; product work continues with sales editor parity, then the scan review flows.
+See [`IMPLEMENTATION_PLAN.md`](./IMPLEMENTATION_PLAN.md), [`AI_HANDOFF.md`](./AI_HANDOFF.md), and [`FUTURE_REWRITE_ARCHITECTURE.md`](./FUTURE_REWRITE_ARCHITECTURE.md) for full details.
 
 ### Historical myBillBook migration (2026-12-09)
 
