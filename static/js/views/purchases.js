@@ -2,6 +2,7 @@
 import { api, closeModal, esc, fmtINR, openModal, state, toast, triggerLoadAll, triggerRender } from "../state.js";
 import { formatBillDate } from "../print.js";
 import { matchCatalogProduct, matchPartyByNameOrGstin, runBillScan } from "../scan.js";
+import { isNetworkError, queueOfflineMutation } from "../sync.js";
 
 let draftPurchaseItems = [];
 let draftPurchaseForm = {};
@@ -389,10 +390,22 @@ export async function submitPurchase(e) {
         gst_rate: Number(it.gst_rate || 0),
       })),
     };
-    const res = await api(editingPurchaseId ? `/api/purchases/${editingPurchaseId}` : "/api/purchases", {
-      method: editingPurchaseId ? "PUT" : "POST",
-      body: JSON.stringify(payload),
-    });
+    let res;
+    try {
+      res = await api(editingPurchaseId ? `/api/purchases/${editingPurchaseId}` : "/api/purchases", {
+        method: editingPurchaseId ? "PUT" : "POST",
+        body: JSON.stringify(payload),
+      });
+    } catch (netErr) {
+      if (!editingPurchaseId && isNetworkError(netErr)) {
+        const op = await queueOfflineMutation("CREATE_PURCHASE", "MOB-PI", payload);
+        closeModal();
+        toast(`Purchase saved offline as ${op.temp_number} — will sync to Mac.`);
+        triggerRender();
+        return;
+      }
+      throw netErr;
+    }
     closeModal();
     toast(editingPurchaseId ? `Purchase ${res.purchase_number} updated & stock reconciled.` : `Purchase ${res.purchase_number} saved & stock added.`);
     await triggerLoadAll();

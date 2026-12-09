@@ -31,8 +31,12 @@ Active Branch: `codex/sales-invoice-flow`
 | `vanyabill/routes_parties.py` | `/api/customers`, `/api/clients` | Supports `party_role` (`CUSTOMER`, `SUPPLIER`, `BOTH`) and `PUT /api/customers/<id>` |
 | `vanyabill/routes_purchases.py` | `/api/purchases`, `/api/payments-out`, `/api/expenses` | Stock-adding purchases, transactional edits (`PURCHASE_EDIT`), Payment Out, GST expenses |
 | `vanyabill/routes_ai.py` | `/api/ai/scan-bill` | Gemini API (`gemini-2.5-flash`) PDF/photo extraction with local PDF fallback (5 MB limit) |
+| `vanyabill/routes_sync.py` | `/api/sync/snapshot`, `/api/sync/push`, `/api/sync/logs` | Offline-first two-way sync, `MOB-xxx` number assignment, Mac-wins conflict log |
 | `vanyabill/routes_reports.py` | `/api/reports`, `/api/dashboard`, `/api/manufacturer-costs`, `/api/settings` | Reports + Net GST ITC calculation + CSV export + settings |
 | `vanyabill/server.py` | `VanyaBillHandler` HTTP server + static ES module MIME serving | Serves `static/` and dispatches GET/POST/PUT/DELETE `/api/*` |
+| `start_tailscale.sh` | Tailscale MagicDNS HTTPS launcher | Serves VanyaBill over trusted `https://<mac>.ts.net` via `tailscale serve` |
+| `static/manifest.json`, `static/sw.js`, `static/icon.svg` | Installable PWA shell & Service Worker | Network-first static caching for offline boot on iOS/Android |
+| `static/js/offline_db.js`, `static/js/sync.js` | `IndexedDB` mirror, outbox queue, Sync Center modal & JSON bundle export/import | Offline field billing/purchases/expenses/parties + auto-sync on reconnect |
 | `static/index.html` | SPA entry HTML loading `/js/main.js` as ES module | Clean shell |
 | `static/js/state.js` | Shared reactive state, `api()`, `toast()`, `openModal()`, `copyLink()` | Central client helpers |
 | `static/js/scan.js` | Shared Gemini AI + local PDF scan & catalog/party matching helper | Reused across Sales, Purchases, and Expenses |
@@ -76,9 +80,16 @@ Active Branch: `codex/sales-invoice-flow`
 
 ---
 
-## 6. Next Steps (Step 3 onward)
+## 6. Completed in Step 3 (2026-12-10)
 
-- **Step 3:** Add Offline-first PWA (`static/manifest.json`, `static/sw.js`, `IndexedDB` mirror + outbox queue) + Tailscale MagicDNS HTTPS setup (`start_tailscale.sh`) + two-way Mac sync (`GET /api/sync/snapshot`, `POST /api/sync/push` handling `MOB-xxx` temporary offline numbers and Mac-wins conflict log).
+1. Added `sync_log` table in `vanyabill/db.py` and implemented `vanyabill/routes_sync.py` (`GET /api/sync/snapshot`, `POST /api/sync/push`, `GET /api/sync/logs`) with idempotent `client_op_id` deduplication, `MOB-xxx` temporary number reassignment, and Mac-wins stock conflict logging.
+2. Added PWA assets (`static/manifest.json`, `static/icon.svg`, `static/sw.js`), `IndexedDB` local store (`static/js/offline_db.js`), and optimistic two-way sync engine (`static/js/sync.js`) supporting offline Sales Invoices, Purchases, Expenses, Parties, and Bill Payments, plus JSON bundle export/import fallback.
+3. Added mobile navigation drawer & offline/sync status bar (`static/js/main.js`, `static/styles.css`) and Tailscale HTTPS launcher (`start_tailscale.sh`).
+
+---
+
+## 7. Next Steps (Step 4)
+
 - **Step 4:** Expand Reports views (Purchase & Expense summaries, Stock Summary, Party Outstanding), audit mobile/tablet fidelity across every screen, and run full end-to-end verification.
 
 See [`IMPLEMENTATION_PLAN.md`](./IMPLEMENTATION_PLAN.md) and [`FUTURE_REWRITE_ARCHITECTURE.md`](./FUTURE_REWRITE_ARCHITECTURE.md) for full details.

@@ -128,66 +128,84 @@ def _parse_purchase_payload(conn: sqlite3.Connection, body: dict):
     }
 
 
+def create_purchase_in_tx(conn: sqlite3.Connection, body: dict) -> tuple[int, str]:
+    data = _parse_purchase_payload(conn, body)
+    pnum = next_serial(conn, "purchase_seq", "PI")
+    now = now_iso()
+    cur = conn.execute(
+        """INSERT INTO purchase_invoices(purchase_number, supplier_invoice_no, supplier_id, supplier_name, supplier_phone, supplier_gstin, supplier_state, supplier_address, purchase_date, due_date, subtotal, gst_total, cgst_total, sgst_total, igst_total, delivery_cost, other_charges, discount_amount, grand_total, payment_status, amount_paid, payment_mode, notes, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+        (
+            pnum, data["supplier_invoice_no"], data["supplier_id"], data["supplier_name"],
+            data["supplier_phone"], data["supplier_gstin"], data["supplier_state"], data["supplier_address"],
+            data["purchase_date"], data["due_date"], data["subtotal"], data["gst_total"],
+            data["cgst"], data["sgst"], data["igst"], data["delivery_cost"],
+            data["other_charges"], data["discount_amount"], data["grand_total"],
+            data["payment_status"], data["amount_paid"], data["payment_mode"], data["notes"], now,
+        ),
+    )
+    pid_row = cur.lastrowid
+    for pid, sku, iname, hsn, unit, qty, up, gr, lg, lt in data["parsed_items"]:
+        conn.execute(
+            """INSERT INTO purchase_items(purchase_id, product_id, sku, item_name, hsn_code, unit, qty, unit_price, gst_rate, gst_amount, line_total)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (pid_row, pid, sku, iname, hsn, unit, qty, up, gr, lg, lt),
+        )
+        if pid:
+            prod = conn.execute("SELECT stock_qty, reserved_qty FROM products WHERE id = ?", (pid,)).fetchone()
+            new_stock = int(prod["stock_qty"]) + qty
+            conn.execute("UPDATE products SET stock_qty = ?, updated_at = ? WHERE id = ?", (new_stock, now, pid))
+            conn.execute(
+                """INSERT INTO stock_ledger(product_id, change_type, qty_delta, reserved_delta, balance_after, reserved_after, reference_type, reference_id, note, created_at)
+                   VALUES (?, 'PURCHASE', ?, 0, ?, ?, 'PURCHASE', ?, ?, ?)""",
+                (pid, qty, new_stock, prod["reserved_qty"], pnum, f"Purchase {pnum} from {data['supplier_name']}", now),
+            )
+    if data["amount_paid"] > 0:
+        pay_num = next_serial(conn, "payout_seq", "POUT")
+        conn.execute(
+            """INSERT INTO payments_out(payment_number, supplier_id, supplier_name, purchase_id, payment_date, amount, discount_amount, payment_mode, reference_no, notes, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?)""",
+            (pay_num, data["supplier_id"], data["supplier_name"], pid_row, data["purchase_date"], data["amount_paid"], data["payment_mode"], data["supplier_invoice_no"], f"Initial payment on {pnum}", now),
+        )
+    return pid_row, pnum
+
+
+def create_expense_in_tx(conn: sqlite3.Connection, body: dict) -> tuple[int, str, float]:
+    category = (body.get("category") or "General").strip()
+    with_gst = bool(body.get("with_gst"))
+    gst_rate = float(body.get("gst_rate") or 0) if with_gst else 0.0
+    subtotal = float(body.get("subtotal") or 0)
+    total_req = float(body.get("total_amount") or 0)
+    if subtotal <= 0 and total_req > 0:
+        subtotal = round(total_req / (1 + gst_rate / 100.0), 2) if with_gst and gst_rate > 0 else round(total_req, 2)
+    if subtotal <= 0:
+        raise ValueError("Expense amount must be positive")
+    gst_amount = round(subtotal * gst_rate / 100.0, 2) if with_gst else 0.0
+    total_amount = round(subtotal + gst_amount, 2)
+    p_stat = (body.get("payment_status") or "PAID").upper()
+    if p_stat not in ("PAID", "UNPAID"):
+        p_stat = "PAID"
+    exp_num = next_serial(conn, "expense_seq", "EXP")
+    now = now_iso()
+    cur = conn.execute(
+        """INSERT INTO expenses(expense_number, expense_date, category, party_name, party_gstin, original_invoice_no, with_gst, subtotal, gst_rate, gst_amount, total_amount, payment_mode, payment_status, notes, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+        (
+            exp_num, body.get("expense_date") or today_str(), category,
+            (body.get("party_name") or "").strip(), (body.get("party_gstin") or "").strip(),
+            (body.get("original_invoice_no") or "").strip(), 1 if with_gst else 0,
+            round(subtotal, 2), gst_rate, gst_amount, total_amount,
+            body.get("payment_mode") or "Cash", p_stat, body.get("notes") or "", now,
+        ),
+    )
+    return cur.lastrowid, exp_num, total_amount
+
+
 def handle_post(handler, conn: sqlite3.Connection, path: str, body: dict) -> bool:
     if path == "/api/purchases":
         conn.execute("BEGIN IMMEDIATE")
         try:
-            data = _parse_purchase_payload(conn, body)
-            pnum = next_serial(conn, "purchase_seq", "PI")
-            now = now_iso()
-            cur = conn.execute(
-                """INSERT INTO purchase_invoices(purchase_number, supplier_invoice_no, supplier_id, supplier_name, supplier_phone, supplier_gstin, supplier_state, supplier_address, purchase_date, due_date, subtotal, gst_total, cgst_total, sgst_total, igst_total, delivery_cost, other_charges, discount_amount, grand_total, payment_status, amount_paid, payment_mode, notes, created_at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-                (
-                    pnum,
-                    data["supplier_invoice_no"],
-                    data["supplier_id"],
-                    data["supplier_name"],
-                    data["supplier_phone"],
-                    data["supplier_gstin"],
-                    data["supplier_state"],
-                    data["supplier_address"],
-                    data["purchase_date"],
-                    data["due_date"],
-                    data["subtotal"],
-                    data["gst_total"],
-                    data["cgst"],
-                    data["sgst"],
-                    data["igst"],
-                    data["delivery_cost"],
-                    data["other_charges"],
-                    data["discount_amount"],
-                    data["grand_total"],
-                    data["payment_status"],
-                    data["amount_paid"],
-                    data["payment_mode"],
-                    data["notes"],
-                    now,
-                ),
-            )
-            pid_row = cur.lastrowid
-            for pid, sku, iname, hsn, unit, qty, up, gr, lg, lt in data["parsed_items"]:
-                conn.execute(
-                    """INSERT INTO purchase_items(purchase_id, product_id, sku, item_name, hsn_code, unit, qty, unit_price, gst_rate, gst_amount, line_total)
-                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-                    (pid_row, pid, sku, iname, hsn, unit, qty, up, gr, lg, lt),
-                )
-                if pid:
-                    prod = conn.execute("SELECT stock_qty, reserved_qty FROM products WHERE id = ?", (pid,)).fetchone()
-                    new_stock = int(prod["stock_qty"]) + qty
-                    conn.execute("UPDATE products SET stock_qty = ?, updated_at = ? WHERE id = ?", (new_stock, now, pid))
-                    conn.execute(
-                        """INSERT INTO stock_ledger(product_id, change_type, qty_delta, reserved_delta, balance_after, reserved_after, reference_type, reference_id, note, created_at)
-                           VALUES (?, 'PURCHASE', ?, 0, ?, ?, 'PURCHASE', ?, ?, ?)""",
-                        (pid, qty, new_stock, prod["reserved_qty"], pnum, f"Purchase {pnum} from {data['supplier_name']}", now),
-                    )
-            if data["amount_paid"] > 0:
-                pay_num = next_serial(conn, "payout_seq", "POUT")
-                conn.execute(
-                    """INSERT INTO payments_out(payment_number, supplier_id, supplier_name, purchase_id, payment_date, amount, discount_amount, payment_mode, reference_no, notes, created_at)
-                       VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?)""",
-                    (pay_num, data["supplier_id"], data["supplier_name"], pid_row, data["purchase_date"], data["amount_paid"], data["payment_mode"], data["supplier_invoice_no"], f"Initial payment on {pnum}", now),
-                )
+            pid_row, pnum = create_purchase_in_tx(conn, body)
             conn.execute("COMMIT")
             handler.send_json({"id": pid_row, "purchase_number": pnum}, 201)
         except ValueError as ve:
@@ -248,48 +266,15 @@ def handle_post(handler, conn: sqlite3.Connection, path: str, body: dict) -> boo
         return True
 
     if path == "/api/expenses":
-        category = (body.get("category") or "General").strip()
-        with_gst = bool(body.get("with_gst"))
-        gst_rate = float(body.get("gst_rate") or 0) if with_gst else 0.0
-        subtotal = float(body.get("subtotal") or 0)
-        total_req = float(body.get("total_amount") or 0)
-        if subtotal <= 0 and total_req > 0:
-            subtotal = round(total_req / (1 + gst_rate / 100.0), 2) if with_gst and gst_rate > 0 else round(total_req, 2)
-        if subtotal <= 0:
-            handler.send_json({"error": "Expense amount must be positive"}, 400)
-            return True
-        gst_amount = round(subtotal * gst_rate / 100.0, 2) if with_gst else 0.0
-        total_amount = round(subtotal + gst_amount, 2)
-        p_stat = (body.get("payment_status") or "PAID").upper()
-        if p_stat not in ("PAID", "UNPAID"):
-            p_stat = "PAID"
         conn.execute("BEGIN IMMEDIATE")
         try:
-            exp_num = next_serial(conn, "expense_seq", "EXP")
-            now = now_iso()
-            cur = conn.execute(
-                """INSERT INTO expenses(expense_number, expense_date, category, party_name, party_gstin, original_invoice_no, with_gst, subtotal, gst_rate, gst_amount, total_amount, payment_mode, payment_status, notes, created_at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-                (
-                    exp_num,
-                    body.get("expense_date") or today_str(),
-                    category,
-                    (body.get("party_name") or "").strip(),
-                    (body.get("party_gstin") or "").strip(),
-                    (body.get("original_invoice_no") or "").strip(),
-                    1 if with_gst else 0,
-                    round(subtotal, 2),
-                    gst_rate,
-                    gst_amount,
-                    total_amount,
-                    body.get("payment_mode") or "Cash",
-                    p_stat,
-                    body.get("notes") or "",
-                    now,
-                ),
-            )
+            eid, exp_num, total_amount = create_expense_in_tx(conn, body)
             conn.execute("COMMIT")
-            handler.send_json({"id": cur.lastrowid, "expense_number": exp_num, "total_amount": total_amount}, 201)
+            handler.send_json({"id": eid, "expense_number": exp_num, "total_amount": total_amount}, 201)
+        except ValueError as ve:
+            if conn.in_transaction:
+                conn.execute("ROLLBACK")
+            handler.send_json({"error": str(ve)}, 400)
         except Exception as ex:
             if conn.in_transaction:
                 conn.execute("ROLLBACK")

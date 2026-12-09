@@ -144,10 +144,16 @@ The user enabled paid access and authorized continued read-only inspection. Seve
 - Updated `Parties` (`static/js/views/parties.js`) with Supplier role support, `To Pay` totals, edit party modal, and purchase/payment history; updated Dashboard `to_pay` and Reports Net GST ITC (`vanyabill/routes_reports.py`).
 - Verified `py_compile`, `node --check`, and expanded `tests/test_app.py` (`test_full_workflow` passed).
 
-### Next actions (Step 3)
+## Step 3 completed (2026-12-10)
 
-1. Implement Offline-first PWA (`manifest.json`, `sw.js`, `IndexedDB`) and Tailscale HTTPS Mac two-way sync (`MOB-xxx` temporary offline IDs + conflict log).
-2. Expand Reports and audit mobile/tablet fidelity across every module (Step 4).
+- Added `sync_log` table and `vanyabill/routes_sync.py` (`GET /api/sync/snapshot`, `POST /api/sync/push`, `GET /api/sync/logs`) with idempotent operation replay, sequential invoice assignment for `MOB-xxx` offline bills, and Mac-wins stock conflict logging.
+- Added installable PWA manifest & Service Worker (`static/manifest.json`, `static/icon.svg`, `static/sw.js`), `IndexedDB` store (`static/js/offline_db.js`), and two-way sync UI (`static/js/sync.js`) wired into Sales, Purchases, Expenses, Parties, and Mobile Drawer navigation.
+- Added `start_tailscale.sh` for trusted Tailscale MagicDNS HTTPS on iPhone/Android and verified all checks & `tests/test_app.py`.
+
+### Next actions (Step 4)
+
+1. Expand Reports views (Purchase & Expense summaries, Stock Summary, Party Outstanding) and audit desktop/mobile/tablet fidelity across every screen.
+2. Run final end-to-end verification and update handoff docs for go-live.
 
 See [`IMPLEMENTATION_PLAN.md`](./IMPLEMENTATION_PLAN.md), [`AI_HANDOFF.md`](./AI_HANDOFF.md), and [`FUTURE_REWRITE_ARCHITECTURE.md`](./FUTURE_REWRITE_ARCHITECTURE.md) for full details.
 

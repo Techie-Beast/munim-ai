@@ -424,6 +424,18 @@ def init_db() -> None:
                 linked_mfg_cost_id INTEGER,
                 created_at TEXT NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS sync_log (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                device_id TEXT NOT NULL,
+                client_op_id TEXT UNIQUE NOT NULL,
+                entity_type TEXT NOT NULL,
+                temp_number TEXT DEFAULT '',
+                assigned_number TEXT DEFAULT '',
+                status TEXT NOT NULL CHECK(status IN ('APPLIED', 'CONFLICT_RESOLVED', 'REJECTED')),
+                note TEXT DEFAULT '',
+                created_at TEXT NOT NULL
+            );
             """
         )
 

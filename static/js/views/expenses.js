@@ -2,6 +2,7 @@
 import { api, closeModal, esc, fmtINR, openModal, state, toast, triggerLoadAll, triggerRender } from "../state.js";
 import { formatBillDate } from "../print.js";
 import { runBillScan } from "../scan.js";
+import { isNetworkError, queueOfflineMutation } from "../sync.js";
 
 const EXPENSE_CATEGORIES = [
   "Transport & Freight",
@@ -140,22 +141,32 @@ export async function submitExpense(e) {
   e.preventDefault();
   try {
     const withGst = document.getElementById("ex-with-gst").checked;
-    const res = await api("/api/expenses", {
-      method: "POST",
-      body: JSON.stringify({
-        category: document.getElementById("ex-cat").value,
-        expense_date: document.getElementById("ex-date").value,
-        party_name: document.getElementById("ex-party").value,
-        party_gstin: document.getElementById("ex-gstin").value,
-        original_invoice_no: document.getElementById("ex-ref").value,
-        subtotal: parseFloat(document.getElementById("ex-sub").value || 0),
-        with_gst: withGst,
-        gst_rate: withGst ? parseFloat(document.getElementById("ex-gst-rate").value || 0) : 0,
-        payment_mode: document.getElementById("ex-mode").value,
-        payment_status: document.getElementById("ex-status").value,
-        notes: document.getElementById("ex-notes").value,
-      }),
-    });
+    const payload = {
+      category: document.getElementById("ex-cat").value,
+      expense_date: document.getElementById("ex-date").value,
+      party_name: document.getElementById("ex-party").value,
+      party_gstin: document.getElementById("ex-gstin").value,
+      original_invoice_no: document.getElementById("ex-ref").value,
+      subtotal: parseFloat(document.getElementById("ex-sub").value || 0),
+      with_gst: withGst,
+      gst_rate: withGst ? parseFloat(document.getElementById("ex-gst-rate").value || 0) : 0,
+      payment_mode: document.getElementById("ex-mode").value,
+      payment_status: document.getElementById("ex-status").value,
+      notes: document.getElementById("ex-notes").value,
+    };
+    let res;
+    try {
+      res = await api("/api/expenses", { method: "POST", body: JSON.stringify(payload) });
+    } catch (netErr) {
+      if (isNetworkError(netErr)) {
+        const op = await queueOfflineMutation("CREATE_EXPENSE", "MOB-EXP", payload);
+        closeModal();
+        toast(`Expense saved offline as ${op.temp_number} — will sync to Mac.`);
+        triggerRender();
+        return;
+      }
+      throw netErr;
+    }
     closeModal();
     toast(`Expense ${res.expense_number} recorded!`);
     await triggerLoadAll();

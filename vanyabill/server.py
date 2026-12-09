@@ -10,7 +10,7 @@ import urllib.parse
 from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from vanyabill import routes_ai, routes_inventory, routes_parties, routes_purchases, routes_reports, routes_sales
+from vanyabill import routes_ai, routes_inventory, routes_parties, routes_purchases, routes_reports, routes_sales, routes_sync
 from vanyabill.auth import get_current_user, require_auth, verify_password
 from vanyabill.db import DB_PATH, HOST, PORT, STATIC_DIR, get_db, init_db, now_iso
 
@@ -108,6 +108,8 @@ class VanyaBillHandler(BaseHTTPRequestHandler):
                 return
             if routes_purchases.handle_get(self, conn, user, path):
                 return
+            if routes_sync.handle_get(self, conn, user, path):
+                return
             if routes_sales.handle_get(self, conn, user, path, qs):
                 return
 
@@ -166,6 +168,8 @@ class VanyaBillHandler(BaseHTTPRequestHandler):
             if routes_purchases.handle_post(self, conn, path, body):
                 return
             if routes_ai.handle_post(self, conn, path, body):
+                return
+            if routes_sync.handle_post(self, conn, path, body):
                 return
             if routes_sales.handle_post(self, conn, path, body):
                 return

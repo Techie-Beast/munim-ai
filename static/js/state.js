@@ -35,6 +35,10 @@ export const state = {
   purchaseSearch: "",
   expenseCategory: "ALL",
   expenseSearch: "",
+  offlineMode: false,
+  pendingSyncCount: 0,
+  lastSyncedAt: "",
+  mobileNavOpen: false,
 };
 
 let renderAppFn = () => {};

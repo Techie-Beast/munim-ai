@@ -1,4 +1,4 @@
-/* Application shell, routing, auth, shortcuts, and global handler bindings */
+/* Application shell, routing, auth, shortcuts, offline PWA & sync bindings */
 import { api, closeModal, copyLink, esc, openModal, registerAppHooks, state, toast } from "./state.js";
 import { renderPrintableBillHTML, renderPrintableQuoteHTML } from "./print.js";
 import { refreshDashboard, renderDashboard } from "./views/dashboard.js";
@@ -10,6 +10,8 @@ import * as expenses from "./views/expenses.js";
 import * as reports from "./views/reports.js";
 import * as settings from "./views/settings.js";
 import * as client from "./views/client.js";
+import { clearAuthCache, loadAuthCache, saveAuthCache } from "./offline_db.js";
+import * as sync from "./sync.js";
 
 let showCreateMenu = false;
 let activeCreateMenuId = null;
@@ -91,6 +93,7 @@ export async function handleLogin(e) {
     state.token = res.token;
     state.user = res.user;
     localStorage.setItem("vb_token", res.token);
+    await saveAuthCache(res.user, res.token).catch(() => {});
     state.tab = res.user.role === "client" ? "client_catalog" : "dashboard";
     await loadAll();
     renderApp();
@@ -104,43 +107,61 @@ export async function logout() {
   state.token = "";
   state.user = null;
   localStorage.removeItem("vb_token");
+  await clearAuthCache().catch(() => {});
   renderLogin();
 }
 
 export async function loadAll() {
   if (!state.user) return;
-  const p = await api("/api/products");
-  state.products = p.products;
-  const o = await api("/api/orders");
-  state.orders = o.orders;
-  if (state.user.role === "admin") {
-    const [d, b, q, c, cl, mc, st, pu, po, ex] = await Promise.all([
-      api("/api/dashboard"),
-      api("/api/bills"),
-      api("/api/quotations"),
-      api("/api/customers"),
-      api("/api/clients"),
-      api("/api/manufacturer-costs"),
-      api("/api/settings"),
-      api("/api/purchases"),
-      api("/api/payments-out"),
-      api("/api/expenses"),
-    ]);
-    state.dashboard = d;
-    state.bills = b.bills;
-    state.quotations = q.quotations;
-    state.customers = c.customers;
-    state.clients = cl.clients;
-    state.mfgCosts = mc.costs;
-    state.settings = st.settings;
-    state.purchases = pu.purchases || [];
-    state.paymentsOut = po.payments_out || [];
-    state.expenses = ex.expenses || [];
+  try {
+    const p = await api("/api/products");
+    state.products = p.products;
+    const o = await api("/api/orders");
+    state.orders = o.orders;
+    if (state.user.role === "admin") {
+      const [d, b, q, c, cl, mc, st, pu, po, ex] = await Promise.all([
+        api("/api/dashboard"),
+        api("/api/bills"),
+        api("/api/quotations"),
+        api("/api/customers"),
+        api("/api/clients"),
+        api("/api/manufacturer-costs"),
+        api("/api/settings"),
+        api("/api/purchases"),
+        api("/api/payments-out"),
+        api("/api/expenses"),
+      ]);
+      state.dashboard = d;
+      state.bills = b.bills;
+      state.quotations = q.quotations;
+      state.customers = c.customers;
+      state.clients = cl.clients;
+      state.mfgCosts = mc.costs;
+      state.settings = st.settings;
+      state.purchases = pu.purchases || [];
+      state.paymentsOut = po.payments_out || [];
+      state.expenses = ex.expenses || [];
+      state.offlineMode = false;
+      state.lastSyncedAt = new Date().toISOString();
+      await saveAuthCache(state.user, state.token).catch(() => {});
+      await sync.persistStateSnapshot();
+      await sync.applyPendingOutboxToState();
+    }
+  } catch (err) {
+    if (state.user.role === "admin" && sync.isNetworkError(err)) {
+      const restored = await sync.restoreOfflineSnapshotToState().catch(() => false);
+      if (restored) {
+        toast("Offline mode: using cached local data.");
+        return;
+      }
+    }
+    throw err;
   }
 }
 
 export async function switchTab(tab) {
   state.tab = tab;
+  state.mobileNavOpen = false;
   const groupForTab = {
     customers: "parties",
     inventory: "items",
@@ -150,13 +171,20 @@ export async function switchTab(tab) {
     payments_out: "purchases",
   };
   if (groupForTab[tab]) state.navigationExpanded[groupForTab[tab]] = true;
-  if (tab === "inventory") {
-    const l = await api("/api/stock-ledger");
-    state.ledger = l.ledger;
+  if (tab === "inventory" && navigator.onLine && !state.offlineMode) {
+    try {
+      const l = await api("/api/stock-ledger");
+      state.ledger = l.ledger;
+    } catch (_) {}
   }
-  if (tab === "reports" && !state.report) {
-    await reports.fetchReport("monthly");
+  if (tab === "reports" && !state.report && navigator.onLine && !state.offlineMode) {
+    await reports.fetchReport("monthly").catch(() => {});
   }
+  renderApp();
+}
+
+export function toggleMobileNav() {
+  state.mobileNavOpen = !state.mobileNavOpen;
   renderApp();
 }
 
@@ -171,6 +199,7 @@ export function toggleCreateMenu(id = "create-dd-sidebar") {
 
 export function createInvoiceDirect() {
   closeCreateMenus();
+  state.mobileNavOpen = false;
   sales.openCreateBillModal("B2C");
 }
 
@@ -250,6 +279,9 @@ export function renderApp() {
   const bizPhone = state.settings.business_phone || "+91 7011588082";
   const showRoadmap = state.settings.show_roadmap_modules === "1";
   const initials = bizName.split(/\s+/).map((w) => w[0] || "").join("").slice(0, 2).toUpperCase() || "VT";
+  const syncLabel = state.offlineMode || !navigator.onLine
+    ? `Offline • Sync (${state.pendingSyncCount || 0})`
+    : `Sync with Mac (${state.pendingSyncCount || 0})`;
 
   let navHTML = "";
   if (isAdmin) {
@@ -327,9 +359,22 @@ export function renderApp() {
     else bodyHTML = client.renderClientOrders();
   }
 
+  const offlineBanner = state.offlineMode || !navigator.onLine || state.pendingSyncCount > 0
+    ? `<div class="offline-sync-banner ${state.offlineMode || !navigator.onLine ? "is-offline" : ""}">
+         <span>${state.offlineMode || !navigator.onLine ? "Offline field mode active — changes save locally on this device." : `${state.pendingSyncCount} offline change(s) ready to sync with Mac.`}</span>
+         <button class="btn btn-sm btn-primary" onclick="openSyncCenterModal()">${esc(syncLabel)}</button>
+       </div>`
+    : "";
+
   document.getElementById("app").innerHTML = `
-    <div class="layout">
-      <aside class="sidebar">
+    <div class="mobile-shell-bar no-print">
+      <button class="btn btn-sm btn-outline" onclick="toggleMobileNav()" aria-label="Toggle menu">☰ Menu</button>
+      <strong>${esc(bizName)}</strong>
+      ${isAdmin ? `<button class="btn btn-sm ${state.pendingSyncCount ? "btn-primary" : "btn-outline"}" onclick="openSyncCenterModal()">${state.offlineMode || !navigator.onLine ? "Offline" : "Sync"} (${state.pendingSyncCount || 0})</button>` : `<span></span>`}
+    </div>
+    <div class="layout ${state.mobileNavOpen ? "mobile-nav-open" : ""}">
+      <div class="mobile-nav-backdrop" onclick="toggleMobileNav()"></div>
+      <aside class="sidebar no-print">
         <div class="sidebar-brand">
           <div class="brand-avatar">${esc(initials)}</div>
           <div>
@@ -347,12 +392,13 @@ export function renderApp() {
           </div>` : ""}
         ${navHTML}
         <div class="sidebar-footer">
+          ${isAdmin ? `<button class="nav-btn" onclick="openSyncCenterModal()"><span class="nav-icon" aria-hidden="true">↻</span><span class="nav-label">${esc(syncLabel)}</span></button>` : ""}
           ${isAdmin ? `<button class="nav-btn ${state.tab === "settings" ? "active" : ""}" onclick="switchTab('settings')"><span class="nav-icon" aria-hidden="true">⚙</span><span class="nav-label">Settings</span></button>` : ""}
           <button class="nav-btn signout-btn" onclick="logout()"><span class="nav-icon" aria-hidden="true">↪</span><span class="nav-label">Sign Out</span></button>
-          <div class="sidebar-trust">Local data • SQLite</div>
+          <div class="sidebar-trust">Local-first • IndexedDB + SQLite</div>
         </div>
       </aside>
-      <main class="main">${bodyHTML}</main>
+      <main class="main">${offlineBanner}${bodyHTML}</main>
     </div>`;
 }
 
@@ -366,13 +412,39 @@ export async function init() {
       await loadAll();
       renderApp();
       return;
-    } catch (_) {
+    } catch (err) {
+      if (sync.isNetworkError(err)) {
+        const cachedAuth = await loadAuthCache().catch(() => null);
+        if (cachedAuth?.user) {
+          state.user = cachedAuth.user;
+          state.tab = state.user.role === "client" ? "client_catalog" : "dashboard";
+          const ok = await sync.restoreOfflineSnapshotToState().catch(() => false);
+          if (ok) {
+            renderApp();
+            return;
+          }
+        }
+      }
       state.token = "";
       localStorage.removeItem("vb_token");
     }
   }
   renderLogin();
 }
+
+if ("serviceWorker" in navigator && (window.location.protocol === "https:" || ["localhost", "127.0.0.1"].includes(window.location.hostname))) {
+  navigator.serviceWorker.register("/sw.js").catch(() => {});
+}
+
+window.addEventListener("online", () => {
+  if (state.user?.role === "admin") sync.syncWithMac(false);
+});
+window.addEventListener("offline", () => {
+  if (state.user) {
+    state.offlineMode = true;
+    renderApp();
+  }
+});
 
 registerAppHooks({ renderApp, loadAll });
 
@@ -386,6 +458,7 @@ Object.assign(window, {
   handleLogin,
   logout,
   switchTab,
+  toggleMobileNav,
   toggleCreateMenu,
   createInvoiceDirect,
   closeCreateMenus,
@@ -402,6 +475,7 @@ Object.assign(window, {
   ...reports,
   ...settings,
   ...client,
+  ...sync,
 });
 
 window.addEventListener("hashchange", init);

@@ -166,6 +166,46 @@ class TestVanyaBill(unittest.TestCase):
         self.assertEqual(rep["summary"]["purchases_count"], 1)
         self.assertEqual(rep["summary"]["expenses_count"], 1)
 
+        # 10. Offline sync snapshot, push (with idempotency + stock conflict resolution), and logs
+        _, snap = self.req("GET", "/api/sync/snapshot", token=adm_tok)
+        self.assertGreaterEqual(len(snap["products"]), 4)
+        op_id_bill = "MOB-TEST-OP-1"
+        op_id_exp = "MOB-TEST-OP-2"
+        _, sync_res = self.req("POST", "/api/sync/push", {
+            "device_id": "IPHONE-1",
+            "operations": [
+                {
+                    "op_id": op_id_bill,
+                    "type": "CREATE_BILL",
+                    "temp_number": "MOB-001",
+                    "payload": {
+                        "customer_name": "Field Retail Buyer",
+                        "items": [{"product_id": p1["id"], "qty": 9999, "unit_price": 250, "gst_rate": 18}],
+                    },
+                },
+                {
+                    "op_id": op_id_exp,
+                    "type": "CREATE_EXPENSE",
+                    "temp_number": "MOB-EXP-001",
+                    "payload": {"category": "Transport & Freight", "subtotal": 350},
+                },
+            ],
+        }, token=adm_tok)
+        self.assertIn("MOB-001", sync_res["mappings"])
+        self.assertTrue(sync_res["mappings"]["MOB-001"].startswith("VT/IN/"))
+        self.assertEqual(len(sync_res["conflicts"]), 1)
+        self.assertEqual(sync_res["conflicts"][0]["status"], "CONFLICT_RESOLVED")
+
+        # Duplicate push with same op_id must be idempotent
+        _, sync_dup = self.req("POST", "/api/sync/push", {
+            "device_id": "IPHONE-1",
+            "operations": [{"op_id": op_id_exp, "type": "CREATE_EXPENSE", "temp_number": "MOB-EXP-001", "payload": {"subtotal": 350}}],
+        }, token=adm_tok)
+        self.assertTrue(sync_dup["applied"][0]["duplicate"])
+
+        _, logs = self.req("GET", "/api/sync/logs", token=adm_tok)
+        self.assertGreaterEqual(len(logs["logs"]), 2)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -2,6 +2,7 @@
 import { api, closeModal, copyLink, esc, fmtINR, openModal, state, toast, triggerLoadAll, triggerRender } from "../state.js";
 import { billOutstandingAmount, formatBillDate, renderImportedInvoiceDocument, renderPrintableBillHTML } from "../print.js";
 import { matchCatalogProduct, matchPartyByNameOrGstin, runBillScan } from "../scan.js";
+import { isNetworkError, queueOfflineMutation } from "../sync.js";
 
 let showBillBulkMenu = false;
 export let draftBillItems = [];
@@ -358,7 +359,19 @@ export async function submitBillPayment(event, id) {
     if (state.tab === "bill_view") state.billViewId = Number(id);
     triggerRender();
     toast("Payment recorded.");
-  } catch (err) { toast(err.message, true); }
+  } catch (err) {
+    if (isNetworkError(err) && Number(id) > 0) {
+      const mode = document.getElementById("bill-payment-mode").value;
+      await queueOfflineMutation("RECORD_BILL_PAYMENT", "", { bill_id: Number(id), amount_received: amountReceived, payment_mode: mode });
+      bill.amount_received = amountReceived;
+      bill.payment_status = paymentStatus;
+      closeModal();
+      triggerRender();
+      toast("Payment queued offline — will sync to Mac when connected.");
+      return;
+    }
+    toast(err.message, true);
+  }
 }
 
 export function openDeliveryModal(billId, billNumber) {
@@ -834,30 +847,48 @@ export async function submitBill(e, saveAndNew = false) {
     const total = getDraftBillTotals().total;
     const amountReceived = Math.min(total, Math.max(0, Number(draftBillForm.amount_received || 0)));
     const paymentStatus = amountReceived >= total && total > 0 ? "PAID" : amountReceived > 0 ? "PARTIAL" : "UNPAID";
+    const payload = {
+      bill_type: billType,
+      customer_id: draftBillForm.customer_id || null,
+      customer_name: draftBillForm.customer_name,
+      customer_phone: draftBillForm.customer_phone,
+      customer_gstin: draftBillForm.customer_gstin,
+      customer_state: draftBillForm.customer_state,
+      customer_address: draftBillForm.customer_address,
+      bill_date: draftBillForm.bill_date,
+      due_date: draftBillForm.due_date,
+      delivery_cost: parseFloat(draftBillForm.delivery_cost || 0),
+      label_printing_cost: parseFloat(draftBillForm.label_printing_cost || 0),
+      discount_amount: parseFloat(draftBillForm.discount_amount || 0),
+      amount_received: amountReceived,
+      payment_status: paymentStatus,
+      payment_mode: draftBillForm.payment_mode || "Cash",
+      notes: draftBillForm.notes,
+      items,
+    };
     const isEditing = Boolean(editingBillId);
     const editId = editingBillId;
-    const res = await api(isEditing ? `/api/bills/${editId}` : "/api/bills", {
-      method: isEditing ? "PUT" : "POST",
-      body: JSON.stringify({
-        bill_type: billType,
-        customer_id: draftBillForm.customer_id || null,
-        customer_name: draftBillForm.customer_name,
-        customer_phone: draftBillForm.customer_phone,
-        customer_gstin: draftBillForm.customer_gstin,
-        customer_state: draftBillForm.customer_state,
-        customer_address: draftBillForm.customer_address,
-        bill_date: draftBillForm.bill_date,
-        due_date: draftBillForm.due_date,
-        delivery_cost: parseFloat(draftBillForm.delivery_cost || 0),
-        label_printing_cost: parseFloat(draftBillForm.label_printing_cost || 0),
-        discount_amount: parseFloat(draftBillForm.discount_amount || 0),
-        amount_received: amountReceived,
-        payment_status: paymentStatus,
-        payment_mode: draftBillForm.payment_mode || "Cash",
-        notes: draftBillForm.notes,
-        items,
-      }),
-    });
+    let res;
+    try {
+      res = await api(isEditing ? `/api/bills/${editId}` : "/api/bills", {
+        method: isEditing ? "PUT" : "POST",
+        body: JSON.stringify(payload),
+      });
+    } catch (netErr) {
+      if (!isEditing && isNetworkError(netErr)) {
+        const op = await queueOfflineMutation("CREATE_BILL", "MOB", payload);
+        if (saveAndNew) {
+          openCreateBillModal("B2C");
+          toast(`Offline bill ${op.temp_number} saved locally! Start the next invoice.`);
+        } else {
+          closeModal();
+          toast(`Saved offline as ${op.temp_number} — will sync to Mac when connected.`);
+          triggerRender();
+        }
+        return;
+      }
+      throw netErr;
+    }
     await triggerLoadAll();
     if (isEditing) {
       editingBillId = null;

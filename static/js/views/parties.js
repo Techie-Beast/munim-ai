@@ -3,6 +3,7 @@ import { api, closeModal, esc, fmtINR, openModal, state, toast, triggerLoadAll, 
 import { billOutstandingAmount, formatBillDate } from "../print.js";
 import { draftBillForm, openCreateBillModal, renderCreateBillModal } from "./sales.js";
 import { openEditPurchaseModal, purchaseOutstanding } from "./purchases.js";
+import { isNetworkError, queueOfflineMutation } from "../sync.js";
 
 export function getPartyRegister() {
   const parties = new Map();
@@ -215,22 +216,31 @@ export async function submitEditParty(e, id) {
 export async function submitCustomer(e) {
   e.preventDefault();
   const gstin = document.getElementById("cu-gstin").value.trim();
-  await api("/api/customers", {
-    method: "POST",
-    body: JSON.stringify({
-      name: document.getElementById("cu-name").value,
-      party_role: document.getElementById("cu-role").value,
-      customer_type: gstin ? "B2B" : "B2C",
-      phone: document.getElementById("cu-phone").value,
-      gstin,
-      state: document.getElementById("cu-state").value,
-      address: document.getElementById("cu-addr").value,
-    }),
-  });
-  closeModal();
-  toast("Party saved!");
-  await triggerLoadAll();
-  triggerRender();
+  const payload = {
+    name: document.getElementById("cu-name").value,
+    party_role: document.getElementById("cu-role").value,
+    customer_type: gstin ? "B2B" : "B2C",
+    phone: document.getElementById("cu-phone").value,
+    gstin,
+    state: document.getElementById("cu-state").value,
+    address: document.getElementById("cu-addr").value,
+  };
+  try {
+    await api("/api/customers", { method: "POST", body: JSON.stringify(payload) });
+    closeModal();
+    toast("Party saved!");
+    await triggerLoadAll();
+    triggerRender();
+  } catch (err) {
+    if (isNetworkError(err)) {
+      await queueOfflineMutation("CREATE_PARTY", "", payload);
+      closeModal();
+      toast("Party saved offline — will sync to Mac.");
+      triggerRender();
+      return;
+    }
+    toast(err.message, true);
+  }
 }
 
 export function openAddClientLoginModal() {
