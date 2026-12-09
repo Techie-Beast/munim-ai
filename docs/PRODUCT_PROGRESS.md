@@ -20,6 +20,7 @@ Updated: 2026-12-09 (Asia/Kolkata)
 - The invoice view includes an invoice preview, payment status, PDF download/print, e-way bill/e-invoice actions, a Record Payment action, and a payment-history panel.
 - The edit screen retains the existing customer, invoice number/date/due date, item quantities and prices, tax, notes/terms, bank details, QR, discount/charges, rounding, payment, and signature controls.
 - Record Payment opens a separate form with received amount, discount, payment date, mode, notes, and a live balance calculation. The form was inspected and closed without saving.
+- The blank Create Sales Invoice editor was compared directly with the local composer. The reference has an AI scan rail, optional invoice auto-SMS notice, Bill To/Add Party beside invoice prefix/number/date/due-date details, and a dense item grid with HSN, batch, expiry/manufacture dates, quantity, price, discount, tax, and amount. Below it, notes/terms, bank account, payment QR, discounts/charges, taxable amount, round-off, and payment fields sit in two columns. The local composer already has the scan rail, party/date inputs, item/tax table, notes, totals, delivery and label costs, payment, and preview. Remaining parity items are the invoice detail fields and layout density, relevant item columns/settings, and bank/QR/terms controls. No invoice was saved. Mobile remains a one-column stack; check its spacing as these controls are refined. AI extraction stays disabled until an extraction service is connected.
 
 ### Parties, inventory, and navigation
 
@@ -35,6 +36,10 @@ Updated: 2026-12-09 (Asia/Kolkata)
 - The prior subscription gate is no longer assumed to apply after the user enabled paid access. Continue to avoid subscription actions or staff-plan purchases.
 
 ### Paid-session follow-up (2026-12-09)
+
+- The first Sales Summary export attempt showed a 500-row display cap and suggested email for the complete report. Follow-up inspection found date-filtered six-month exports can be downloaded locally under that cap; those available invoice summaries were later imported as documented below. The separate Tally export remains behind a higher-plan upgrade prompt. No report was emailed, no plan was purchased, and no reference records were changed.
+- VanyaBill currently has no myBillBook import flow. Its ignored local SQLite database contains only the existing small demo dataset (2 bills, 4 bill lines, 4 products, and no customers), so it is not the source of the company's full ledger. Keep that database local and out of Git.
+- The locally downloadable report contains invoice summaries only, so the import does not fabricate invoice line/tax details or delivery state. Detailed invoice documents and any further master/transaction data remain pending a local export route; the email-delivery route was not used.
 
 The user enabled paid access and authorized continued read-only inspection. Several modules and screens that were previously gated are now available. The screen-by-screen capture and implementation sequence is in [`REFERENCE_CLONE_PLAN.md`](./REFERENCE_CLONE_PLAN.md).
 
@@ -59,9 +64,9 @@ The user enabled paid access and authorized continued read-only inspection. Seve
 ### AI scan and cross-device decisions (2026-12-09)
 
 - The owner confirmed that mobile fidelity should be developed alongside each module and plan-gated reference features should have a similarly styled upgrade state.
-- The paid dashboard's **Scan & Record Bills — Powered by Mira AI** panel has **Create Sales** and **Create Purchase** modes. It accepts PDF, JPG, JPEG, and PNG files with a 5 MB limit. We switched modes only; no file chooser was opened and no document was uploaded.
+- The paid dashboard's **Scan & Record Bills — Powered by Mira AI** panel has **Create Sales** and **Create Purchase** modes. Both show the same PDF, JPG, JPEG, and PNG upload area with a 5 MB limit. We switched modes only; no file was selected or uploaded.
 - Official help documents Mira AI purchase-bill extraction for supplier/party, items, HSN, tax, and totals. The user reviews extracted details before saving; new suppliers/items are only committed on save; unfinished scans appear under Incomplete Scans; saved scans are identified; successfully saved name corrections can be remembered; and purchases update stock on save. [Purchase scan help](https://knowledge.mybillbook.in/articles/0277647-scan-and-record-a-purchase-bill-with-mira-ai-web)
-- The live dashboard's Create Sales mode is visible, but the complete sales-scan behavior is not yet confirmed. Keep it as an open reference check.
+- Both live scan modes are confirmed, but post-upload extraction, review, and save behavior remains unverified for sales and needs a safe sample before treating the workflow as fully mapped.
 - myBillBook advertises an AI invoice-theme designer and AI-assisted collections through myCashFlo. Invoice Settings in the paid account opened a sectioned manual theme editor, but no AI prompt or image-reference control appeared. myCashFlo and advertised AI bank reconciliation/stock updates have not been inspected as usable account flows. Track these as candidates, not assumed implementation requirements. [AI invoice design and scan](https://mybillbook.in/s/features/gst-billing-and-invoicing/), [myCashFlo overview](https://mybillbook.in/)
 - The public product page also describes AI bank reconciliation and stock updates under “AI Powered Hissab Kitaab”; this is a marketing claim until its actual screens, data requirements, and save/review behavior are observed. [myBillBook product overview](https://mybillbook.in/)
 - Barcode scanning in sales/POS is a separate workflow and should not be labelled AI without confirmation.
@@ -115,7 +120,7 @@ The user enabled paid access and authorized continued read-only inspection. Seve
 - Corrected the ledger rendering so each row matches the eight visible columns. Invoice balances are calculated as a running outstanding balance, and party totals show receivable, overdue, sales, and received values.
 - The workspace's Create Sales Invoice action now starts a draft prefilled with the selected party's available details. Existing delivery, payment, portal, and stock workflows remain present.
 - Local browser inspection confirmed the reference-style To Collect total still counts delivered outstanding invoices only; undelivered balances remain visible in the party's full account balance.
-- No local business record was saved or changed during this visual review. The local preview was closed after inspection; the authenticated reference session remains available for the next pass.
+- No local business record was saved or changed during this visual review. The local preview and authenticated reference session remain available for the next pass.
 
 ### Sales invoice register comparison (2026-12-09)
 
@@ -127,19 +132,29 @@ The user enabled paid access and authorized continued read-only inspection. Seve
 
 ### Current plan and next actions
 
-1. Continue the read-only screen inventory with priority on the complete sales invoice create/edit/payment and conversion flows; capture desktop and mobile behavior together.
+1. Refine the local sales invoice create screen against the captured reference, including the customer picker, invoice details, item columns, and small-screen layout; then finish edit/payment and conversion flows.
 2. Inspect gated prompts within their parent flows and recreate those states locally without activating an external plan.
-3. Capture Mira AI's purchase scan review state with synthetic/non-sensitive input, and verify the dashboard's Create Sales scan mode. Inspect AI theme, myCashFlo, and Hissab Kitaab entry points before treating them as parity scope.
+3. Capture Mira AI's purchase scan review state with synthetic/non-sensitive input; both dashboard scan modes are confirmed, but extraction and review remain open. Inspect AI theme, myCashFlo, and Hissab Kitaab entry points before treating them as parity scope.
 4. Implement each next module with desktop and mobile fidelity together, retain VanyaBill-specific behavior, and update this log as each screen is reviewed.
 
-**What I need from the owner now:** nothing. A sample supplier bill is only needed if you want extraction checked against a real layout; otherwise I can use synthetic data. No login, subscription, or record action is pending.
+**What I need from the owner now:** to complete the full-detail historical migration, provide the invoice bulk-download archive locally, or confirm the exact company email address and authorize myBillBook to send its invoice documents there. Until then the available summary history is imported; product work continues with sales editor parity, then the scan review flows.
+
+### Historical myBillBook migration (2026-12-09)
+
+- Exported the staff-wise sales summary in date windows under the 500-row cap: 316 invoices (18 Jul 2024–17 Jan 2025), 429 invoices (18 Jan–17 Jul 2025), and 41 invoices (18 Jul–8 Nov 2025). The next date window showed no transactions. Each downloaded export stayed on this machine.
+- Imported 786 unique invoice summaries into the local SQLite database. The source CSVs and pre-import database backup are under the ignored `data/` directory; the idempotent importer is [`scripts/import_mybillbook_sales.py`](../scripts/import_mybillbook_sales.py).
+- Historical summaries retain invoice number/date, contact name, amount, remaining amount, payment status/type, due date, and source file. They appear in Sales Invoices as read-only imported summaries. Paid source records contribute the amount received to Total Collected. Delivery is unknown in this export, so these rows never increase To Collect.
+- The source export has no item rows, tax breakdown, customer category, or delivery status. Imported records are not eligible for GST reporting or editing until fuller source data is available. Do not infer a tax split or mark delivery based on payment status.
+- Follow-up export review found the invoice Bulk Download flow prepares a file for email delivery. It was not sent because no destination was supplied. GSTR-1 Invoice View had no rows for the tested first window; party and item bulk menus offered add/edit actions, not a complete master-data export. Detailed invoice documents, line items, tax, customer and item masters, and delivery history therefore still need a locally supplied export or a suitable export route.
+- The migration completed for every invoice summary available through the report: 786 records across the three six-month windows, totaling ₹15,69,955. The next source window had no transactions. Total Collected now includes only the 627 source invoices marked Paid (₹12,51,815); source balances with unknown delivery remain outside To Collect.
+- There is a duplicate first-window download in Downloads; it was not imported a second time. The app's source data remains private and untracked by Git.
 
 ## Separate open decisions
 
 These are product proposals, not part of myBillBook parity. Keep each on its own preview branch and draft review request; do not merge without approval.
 
 - **New VanyaBill AI:** Decide separately on features beyond mapped myBillBook AI parity (such as anomaly checks or plain-language reporting), including provider/data boundaries and human confirmation.
-- **GST filing:** Decide filing scope, supported returns, data source, validation rules, filing-provider/API approach, credential storage, and explicit approval before any submission. Treat filing as an open decision pending current official requirements and qualified review.
+- **GST return preparation and filing (new VanyaBill initiative):** Keep this in a separate preview branch and draft review request. Start with a guided business/profile and return-period setup, then bring together sales, purchases, eligible expenses, GSTR-2B/IMS data, and portal cash/credit ledger balances. Reconcile invoice by invoice; show missing or mismatched records, tax treatment, ITC evidence/blocked-credit checks, and plain-language review flags. Calculate draft GSTR-1 and GSTR-3B values, estimated net tax and set-off, and let the owner/CA review and correct everything before mapping values to portal tables. The owner/CA remains responsible for OTP and final submission; no automatic filing. Ask for unknown registration/scenario facts instead of assuming them. Decide supported taxpayer scenarios, return scope, source formats, retention, portal/provider integration, credential boundaries, and qualified review before implementation. Use current official GST requirements when work begins.
 - **Cross-platform web app:** Decide whether to evolve the existing browser app into a responsive installable PWA, how offline writes/sync/conflicts should work, and whether a hosted multi-tenant service is in scope. Browser access should remain the default; no separate native download is assumed.
 
 ## Review actions for the product owner
@@ -147,5 +162,5 @@ These are product proposals, not part of myBillBook parity. Keep each on its own
 - Review invoice row/detail/edit/payment behavior and approve any remaining field/visual differences.
 - Choose the first client/party/inventory flow to prioritize if the observed reference differs materially from existing VanyaBill behavior.
 - Review AI candidates after their live entry points and gates are captured; decide separately on any novel VanyaBill AI capability.
-- Decide whether GST filing should be read-only preparation, return generation, or provider-assisted submission.
+- Review whether the GST initiative should stop at reviewed return preparation and portal-ready tables, or later include a provider-assisted submission path. Any filing action must remain owner-authorized.
 - Decide whether the web app should support offline use and install prompts in the first PWA preview.

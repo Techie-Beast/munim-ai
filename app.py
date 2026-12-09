@@ -193,6 +193,31 @@ def init_db() -> None:
                 FOREIGN KEY (bill_id) REFERENCES bills(id) ON DELETE CASCADE
             );
 
+            CREATE TABLE IF NOT EXISTS imported_sales_summaries (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                invoice_number TEXT NOT NULL UNIQUE,
+                invoice_date TEXT NOT NULL,
+                contact_name TEXT NOT NULL,
+                amount REAL NOT NULL DEFAULT 0,
+                remaining_amount REAL NOT NULL DEFAULT 0,
+                invoice_status TEXT NOT NULL DEFAULT '',
+                due_date TEXT DEFAULT '',
+                invoice_link TEXT DEFAULT '',
+                payment_type TEXT DEFAULT '',
+                party_category TEXT DEFAULT '',
+                created_by TEXT DEFAULT '',
+                source_file TEXT NOT NULL,
+                imported_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS imported_sales_invoice_details (
+                summary_id INTEGER PRIMARY KEY,
+                pdf_path TEXT NOT NULL DEFAULT '',
+                details_json TEXT NOT NULL,
+                extracted_at TEXT NOT NULL,
+                FOREIGN KEY (summary_id) REFERENCES imported_sales_summaries(id) ON DELETE CASCADE
+            );
+
             CREATE TABLE IF NOT EXISTS client_orders (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 order_number TEXT UNIQUE NOT NULL,
@@ -601,6 +626,42 @@ class VanyaBillHandler(BaseHTTPRequestHandler):
                 bills = rows_to_list(rows)
                 for b in bills:
                     b["items"] = rows_to_list(conn.execute("SELECT * FROM bill_items WHERE bill_id = ?", (b["id"],)).fetchall())
+                imported = conn.execute("SELECT * FROM imported_sales_summaries ORDER BY invoice_date DESC, invoice_number DESC").fetchall()
+                for row in imported:
+                    amount = round(float(row["amount"] or 0), 2)
+                    remaining = round(max(0, float(row["remaining_amount"] or 0)), 2)
+                    received = round(max(0, amount - remaining), 2)
+                    status = "PAID" if row["invoice_status"].strip().lower() == "paid" else ("PARTIAL" if received > 0 else "UNPAID")
+                    detail_row = conn.execute(
+                        "SELECT details_json FROM imported_sales_invoice_details WHERE summary_id = ?",
+                        (row["id"],),
+                    ).fetchone()
+                    invoice_details = {}
+                    if detail_row:
+                        try:
+                            invoice_details = json.loads(detail_row["details_json"] or "{}")
+                        except (TypeError, json.JSONDecodeError):
+                            invoice_details = {}
+                    bills.append({
+                        "id": -int(row["id"]),
+                        "bill_number": row["invoice_number"],
+                        "bill_type": "UNKNOWN",
+                        "customer_name": row["contact_name"],
+                        "bill_date": row["invoice_date"],
+                        "due_date": row["due_date"] or "",
+                        "grand_total": amount,
+                        "amount_received": received,
+                        "payment_status": status,
+                        "payment_mode": row["payment_type"] or "",
+                        "delivery_status": "UNKNOWN",
+                        "items": invoice_details.get("items") or [],
+                        "invoice_details": invoice_details,
+                        "has_imported_pdf_details": bool(invoice_details),
+                        "is_imported_summary": True,
+                        "source_file": row["source_file"],
+                        "source_invoice_link": row["invoice_link"],
+                        "created_by": row["created_by"],
+                    })
                 self.send_json({"bills": bills})
                 return
 
@@ -726,6 +787,10 @@ class VanyaBillHandler(BaseHTTPRequestHandler):
                 delivered_to_collect = conn.execute("SELECT COALESCE(SUM(grand_total - amount_received), 0) FROM bills WHERE delivery_status='DELIVERED' AND payment_status IN ('UNPAID', 'PARTIAL')").fetchone()[0]
                 total_collected = conn.execute("SELECT COALESCE(SUM(grand_total), 0) FROM bills WHERE payment_status = 'PAID'").fetchone()[0]
                 paid_bill_count = conn.execute("SELECT COUNT(*) FROM bills WHERE payment_status = 'PAID'").fetchone()[0]
+                imported_paid = conn.execute("SELECT COALESCE(SUM(MAX(0, amount - remaining_amount)), 0), COUNT(*) FROM imported_sales_summaries WHERE LOWER(invoice_status)='paid'").fetchone()
+                total_collected += imported_paid[0]
+                paid_bill_count += imported_paid[1]
+                imported_sales_count, imported_sales_total = conn.execute("SELECT COUNT(*), COALESCE(SUM(amount), 0) FROM imported_sales_summaries").fetchone()
                 to_pay = conn.execute("SELECT COALESCE(SUM(amount), 0) FROM manufacturer_costs WHERE billed_to_client = 0").fetchone()[0]
                 pending_orders = conn.execute("SELECT COUNT(*) FROM client_orders WHERE status='PENDING'").fetchone()[0]
                 latest_txns = rows_to_list(
@@ -747,6 +812,8 @@ class VanyaBillHandler(BaseHTTPRequestHandler):
                     "to_pay": round(to_pay, 2),
                     "total_collected": round(total_collected, 2),
                     "paid_bill_count": paid_bill_count,
+                    "imported_sales_count": imported_sales_count,
+                    "imported_sales_total": round(imported_sales_total, 2),
                     "pending_orders": pending_orders,
                     "latest_transactions": latest_txns,
                     "low_stock_items": low_stock,

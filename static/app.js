@@ -659,9 +659,9 @@ function renderDashboard() {
   const txnRows = txns
     .map(
       (t) => `
-      <tr style="cursor:pointer;" onclick="window.location.hash='#/view/bill/${esc(t.public_token)}'">
+      <tr style="cursor:pointer;" onclick="${t.is_imported_summary ? `openBillDetail(${t.id})` : `window.location.hash='#/view/bill/${esc(t.public_token)}'`}">
         <td>${esc(t.bill_date)}</td>
-        <td><span class="badge ${t.bill_type === "B2B" ? "badge-b2b" : "badge-b2c"}">${esc(t.bill_type)} Invoice</span></td>
+        <td><span class="badge ${t.is_imported_summary ? "badge-pending" : t.bill_type === "B2B" ? "badge-b2b" : "badge-b2c"}">${t.is_imported_summary ? "Imported summary" : `${esc(t.bill_type)} Invoice`}</span></td>
         <td><strong>${esc(t.bill_number)}</strong></td>
         <td>${esc(t.customer_name)}</td>
         <td class="num"><strong>${fmtINR(t.grand_total)}</strong></td>
@@ -918,9 +918,60 @@ function backToBills() {
   renderApp();
 }
 
+function renderImportedInvoiceDocument(bill) {
+  const details = bill.invoice_details || {};
+  const seller = details.seller || {};
+  const buyer = details.buyer || {};
+  const taxes = details.taxes || {};
+  const totals = details.totals || {};
+  const items = Array.isArray(details.items) ? details.items : [];
+  const itemRows = items.map((item, index) => `<tr>
+    <td>${index + 1}</td><td><strong>${esc(item.name || "—")}</strong>${item.description ? `<small>${esc(item.description)}</small>` : ""}</td>
+    <td>${esc(item.hsn_code || "—")}</td><td>${esc(item.quantity ?? "—")} ${esc(item.unit || "")}</td>
+    <td>${fmtINR(item.unit_price || 0)}</td><td>${fmtINR(item.tax_amount || 0)}${item.gst_rate ? `<small>${esc(item.gst_rate)}%</small>` : ""}</td><td>${fmtINR(item.line_total || 0)}</td>
+  </tr>`).join("");
+  const taxRows = [
+    ["Taxable amount", taxes.taxable_amount],
+    [taxes.cgst_rate ? `CGST @${taxes.cgst_rate}%` : "CGST", taxes.cgst_amount],
+    [taxes.sgst_rate ? `SGST @${taxes.sgst_rate}%` : "SGST", taxes.sgst_amount],
+    [taxes.igst_rate ? `IGST @${taxes.igst_rate}%` : "IGST", taxes.igst_amount],
+  ].filter(([, value]) => value !== null && value !== undefined).map(([label, value]) => `<div><span>${esc(label)}</span><strong>${fmtINR(value)}</strong></div>`).join("");
+  const subtotalRows = [
+    details.subtotal_quantity !== null && details.subtotal_quantity !== undefined ? `<div><span>Total quantity</span><strong>${esc(details.subtotal_quantity)}</strong></div>` : "",
+    details.subtotal_tax !== null && details.subtotal_tax !== undefined ? `<div><span>Item tax total</span><strong>${fmtINR(details.subtotal_tax)}</strong></div>` : "",
+  ].join("");
+  const terms = (details.terms_and_conditions || []).map((term) => `<li>${esc(term)}</li>`).join("");
+  const bank = details.bank_details || {};
+  const businessContact = [seller.phone, seller.email, seller.gstin ? `GSTIN ${seller.gstin}` : ""].filter(Boolean).map(esc).join(" · ");
+  return `<section class="doc-sheet historical-invoice-document">
+    <div class="historical-invoice-masthead"><div><small>TAX INVOICE · IMPORTED PDF</small><h2>${esc(seller.name || "Vanya Traders")}</h2><p>${esc(seller.address || "")}</p><p>${businessContact}</p></div><div class="historical-invoice-number"><small>Invoice No.</small><strong>${esc(bill.bill_number)}</strong><small>Date</small><strong>${esc(formatBillDate(details.invoice_date || bill.bill_date))}</strong><small>Due date</small><strong>${esc(formatBillDate(details.due_date || bill.due_date) || "—")}</strong></div></div>
+    <div class="historical-invoice-parties"><div><small>BILL TO</small><strong>${esc(buyer.name || bill.customer_name)}</strong>${buyer.place_of_supply ? `<span>Place of supply: ${esc(buyer.place_of_supply)}</span>` : ""}</div>${buyer.ship_to ? `<div><small>SHIP TO</small><strong>${esc(buyer.ship_to)}</strong></div>` : ""}</div>
+    <div class="historical-invoice-table-wrap"><table class="historical-invoice-items"><thead><tr><th>No.</th><th>Items</th><th>HSN</th><th>Qty.</th><th>Rate</th><th>Tax</th><th>Total</th></tr></thead><tbody>${itemRows || `<tr><td colspan="7">No item lines were extracted from this PDF.</td></tr>`}</tbody></table></div>
+    <div class="historical-invoice-total-block"><div class="historical-invoice-total-meta">${subtotalRows}</div><div class="historical-invoice-totals">${taxRows}<div class="grand"><span>Total amount</span><strong>${fmtINR(totals.invoice_amount ?? bill.grand_total)}</strong></div><div><span>Received in summary</span><strong>${fmtINR(bill.amount_received || 0)}</strong></div><div><span>Balance in summary</span><strong>${fmtINR(billOutstandingAmount(bill))}</strong></div></div></div>
+    ${totals.amount_in_words ? `<p class="historical-invoice-words"><small>Amount in words</small><strong>${esc(totals.amount_in_words)}</strong></p>` : ""}
+    ${(bank.ifsc || bank.account_number || bank.bank_name || details.upi_id || terms) ? `<div class="historical-invoice-footer">${(bank.ifsc || bank.account_number || bank.bank_name || details.upi_id) ? `<div><small>PAYMENT DETAILS</small><span>${esc([bank.name, bank.bank_name, bank.ifsc ? `IFSC ${bank.ifsc}` : "", bank.account_number ? `A/c ${bank.account_number}` : "", details.upi_id ? `UPI ${details.upi_id}` : ""].filter(Boolean).join(" · "))}</span></div>` : ""}${terms ? `<div><small>TERMS AND CONDITIONS</small><ol>${terms}</ol></div>` : ""}</div>` : ""}
+  </section>`;
+}
+
 function renderBillDetail() {
   const bill = state.bills.find((entry) => Number(entry.id) === Number(state.billViewId));
   if (!bill) return `<div class="topbar"><h2>Invoice not found</h2><button class="btn btn-outline" onclick="backToBills()">Back to Sales Invoices</button></div>`;
+  if (bill.is_imported_summary) {
+    const statusLabel = bill.payment_status === "PAID" ? "Paid" : bill.payment_status === "PARTIAL" ? "Partially Paid" : "Unpaid";
+    let sourceInvoiceLink = "";
+    try {
+      const sourceUrl = new URL(bill.source_invoice_link);
+      if (sourceUrl.protocol === "https:" && ["mybillbook.in", "www.mybillbook.in"].includes(sourceUrl.hostname)) sourceInvoiceLink = sourceUrl.href;
+    } catch {}
+    const hasPdfDetails = bill.has_imported_pdf_details && bill.invoice_details;
+    return `<div class="bill-detail-page">
+      <div class="bill-detail-header no-print"><button class="btn btn-outline" onclick="backToBills()">← Sales Invoices</button>
+        <div class="bill-detail-heading"><div><small>IMPORTED SALES SUMMARY</small><h2>${esc(bill.bill_number)}</h2></div><span class="badge ${bill.payment_status === "PAID" ? "badge-paid" : bill.payment_status === "PARTIAL" ? "badge-partial" : "badge-unpaid"}">${statusLabel}</span></div>
+      </div>
+      <div class="bill-detail-layout"><div class="bill-detail-document">${hasPdfDetails ? renderImportedInvoiceDocument(bill) : `<section class="doc-sheet"><h2>${esc(bill.customer_name)}</h2><p>Invoice date: ${esc(formatBillDate(bill.bill_date))}</p><p>Due date: ${esc(bill.due_date ? formatBillDate(bill.due_date) : "—")}</p><hr><div class="bill-history-stat"><span>Invoice amount</span><strong>${fmtINR(bill.grand_total)}</strong></div><div class="bill-history-stat"><span>Amount received</span><strong>${fmtINR(bill.amount_received || 0)}</strong></div><div class="bill-history-total"><span>Balance amount</span><strong>${fmtINR(billOutstandingAmount(bill))}</strong></div></section>`}</div>
+        <aside class="bill-payment-history"><div class="bill-payment-history-head"><div><small>IMPORTED FROM MYBILLBOOK</small><h3>${hasPdfDetails ? "Original invoice details" : "Historical summary"}</h3></div><span class="badge badge-pending">Delivery unknown</span></div><p class="muted">${hasPdfDetails ? "Invoice items, tax, business details, and totals were extracted from the original PDF. Payment status is retained from the summary export. This record is read-only, and its balance stays outside To Collect because delivery cannot be confirmed." : "The source export did not include item lines, tax breakdown, customer type, or delivery status. This record is read-only. Its unpaid balance is excluded from To Collect because delivery cannot be confirmed from this export."}</p><div class="bill-history-meta"><span>Payment type</span><strong>${esc(bill.payment_mode || "—")}</strong><span>Source file</span><strong>${esc(bill.source_file || "—")}</strong>${hasPdfDetails ? `<span>PDF detail</span><strong>Imported ${esc(bill.invoice_details.source || "")}</strong>` : ""}</div>${sourceInvoiceLink ? `<p><a class="btn btn-outline" href="${esc(sourceInvoiceLink)}" target="_blank" rel="noopener noreferrer">Open original invoice</a></p>` : ""}</aside>
+      </div></div>`;
+  }
   const isPaid = String(bill.payment_status || "").toUpperCase() === "PAID";
   const isDelivered = String(bill.delivery_status || "").toUpperCase() === "DELIVERED";
   const statusLabel = bill.payment_status === "PARTIAL" ? "Partially Paid" : isPaid ? "Paid" : "Unpaid";
@@ -964,23 +1015,23 @@ function renderBills() {
       const searchText = [b.bill_number, b.customer_name, b.customer_phone, b.customer_gstin, b.bill_type, b.payment_status, b.delivery_status].join(" ").toLocaleLowerCase();
       return `
       <tr class="invoice-row-clickable" data-bill-row data-bill-id="${b.id}" data-search="${esc(searchText)}" onclick="handleBillRowClick(event, ${b.id})">
-        <td class="select-cell"><input type="checkbox" aria-label="Select invoice ${esc(b.bill_number)}" value="${b.id}" /></td>
+        <td class="select-cell">${b.is_imported_summary ? "—" : `<input type="checkbox" aria-label="Select invoice ${esc(b.bill_number)}" value="${b.id}" />`}</td>
         <td class="invoice-date-cell">${esc(formatBillDate(b.bill_date))}</td>
-        <td><strong>${esc(b.bill_number)}</strong></td>
+        <td><strong>${esc(b.bill_number)}</strong>${b.is_imported_summary ? `<br><small class="muted">Imported summary</small>` : ""}</td>
         <td><strong>${esc(b.customer_name)}</strong>${b.customer_gstin ? `<br><small class="muted">GSTIN: ${esc(b.customer_gstin)}</small>` : ""}</td>
         <td class="due-cell">${esc(formatBillDueIn(b))}</td>
         <td class="invoice-amount"><strong>${fmtINR(b.grand_total)}</strong>${b.payment_status !== "PAID" ? `<small>${fmtINR(billOutstandingAmount(b))} due</small>` : ""}</td>
-        <td><span class="badge ${statusClass}">${paymentLabel}</span><small class="invoice-delivery ${b.delivery_status === "DELIVERED" ? "text-success" : ""}">${b.delivery_status === "DELIVERED" ? "Delivered" : "Delivery pending"}</small></td>
+        <td><span class="badge ${statusClass}">${paymentLabel}</span><small class="invoice-delivery ${b.delivery_status === "DELIVERED" ? "text-success" : ""}">${b.delivery_status === "DELIVERED" ? "Delivered" : b.is_imported_summary ? "Delivery unknown" : "Delivery pending"}</small></td>
         <td class="invoice-actions-cell">
           <div class="bill-actions-wrap">
             <button class="icon-action" aria-label="Actions for ${esc(b.bill_number)}" onclick="event.stopPropagation();toggleBillActions(${b.id})">⋮</button>
             <div class="bill-actions-menu" id="bill-actions-${b.id}">
-              <button onclick="event.stopPropagation();openBillDetail(${b.id})">View Invoice</button>
-              <button onclick="event.stopPropagation();openEditBillModal(${b.id})">Edit Invoice</button>
+              <button onclick="event.stopPropagation();openBillDetail(${b.id})">${b.is_imported_summary ? "View imported summary" : "View Invoice"}</button>
+              ${!b.is_imported_summary ? `<button onclick="event.stopPropagation();openEditBillModal(${b.id})">Edit Invoice</button>
               <button onclick="event.stopPropagation();copyLink('bill','${esc(b.public_token)}')">Copy public link</button>
               ${b.delivery_status !== "DELIVERED" ? `<button onclick="event.stopPropagation();openDeliveryModal(${b.id}, '${esc(b.bill_number)}')">Confirm delivery</button>` : ""}
               ${b.payment_status !== "PAID" ? `<button onclick="event.stopPropagation();openBillPaymentModal(${b.id})">Record payment</button>` : ""}
-              ${b.payment_status !== "PAID" ? `<button onclick="event.stopPropagation();markBillPaid(${b.id})">Mark as paid</button>` : ""}
+              ${b.payment_status !== "PAID" ? `<button onclick="event.stopPropagation();markBillPaid(${b.id})">Mark as paid</button>` : ""}` : ""}
             </div>
           </div>
         </td>
@@ -1435,37 +1486,44 @@ function renderCreateBillModal(billType) {
         </header>
         <div class="invoice-editor-body">
           <aside class="invoice-editor-rail">
-            <div class="invoice-rail-card"><span class="invoice-rail-icon">↗</span><strong>Share and deliver</strong><p>Every saved invoice gets a public link for viewing, downloading, and delivery confirmation.</p></div>
-            <div class="invoice-rail-card"><span class="invoice-rail-icon">▣</span><strong>Live inventory</strong><p>Stock availability is checked when you save. You can add stock on the fly from an item row.</p></div>
-            <div class="invoice-rail-tip"><strong>Invoice checklist</strong><span>Choose a customer</span><span>Add one or more items</span><span>Review the total and payment</span></div>
+            <section class="invoice-scan-panel">
+              <div class="invoice-scan-title"><span class="invoice-scan-icon">▧</span><div><strong>Autofill this bill</strong><small>✦ Powered by VanyaBill Scan</small></div><span class="invoice-scan-close" aria-hidden="true">×</span></div>
+              <button class="invoice-scan-drop" type="button" disabled aria-describedby="invoice-scan-status"><strong>▧</strong><span>Drag &amp; drop or upload file</span><small>PDF, JPG, JPEG &amp; PNG supported · max 5 MB</small></button>
+              <button class="btn btn-outline invoice-scan-proceed" type="button" disabled>Proceed</button>
+              <p id="invoice-scan-status" class="invoice-scan-status">Invoice scanning will be available after its extraction service is connected.</p>
+              <div class="invoice-scan-how"><strong>How it works</strong><span>Upload invoice document</span><span>AI scans and extracts data</span><span>Review fields before saving</span></div>
+            </section>
+            <div class="invoice-rail-tip"><strong>Quick tips</strong><span>Saved customers and items can be added from this screen.</span><span>Invoice links open without a portal login.</span><span>Stock changes only after you save.</span></div>
           </aside>
           <main class="invoice-editor-main">
             ${createBillPreview ? renderBillPreview() : `
-              <div class="invoice-editor-banner"><strong>Invoice delivery link</strong><span>Customers can open the public link without signing in. You can mark delivery from the link.</span></div>
-              <section class="invoice-editor-card invoice-party-details">
-                <div class="invoice-section-heading"><div><small>01 · CUSTOMER</small><h2>Bill To</h2></div><button type="button" class="btn btn-sm btn-outline" onclick="openAddCustomerModal()">+ Add Party</button></div>
-                <div class="invoice-party-grid">
-                  <div class="field invoice-customer-pick"><label>Saved ${billType} customer</label><select onchange="selectBillCustomer(this.value)"><option value="">Walk-in / custom customer</option>${customerOptions}</select></div>
-                  <div class="field"><label>Customer / Business Name *</label><input id="b-cname" required value="${esc(draftBillForm.customer_name)}" oninput="updateBillDraft('customer_name', this.value)" /></div>
-                  <div class="field"><label>Phone</label><input id="b-cphone" value="${esc(draftBillForm.customer_phone)}" oninput="updateBillDraft('customer_phone', this.value)" /></div>
-                  <div class="field"><label>GSTIN</label><input id="b-cgstin" value="${esc(draftBillForm.customer_gstin)}" oninput="updateBillDraft('customer_gstin', this.value)" /></div>
-                  <div class="field"><label>State</label><input id="b-cstate" value="${esc(draftBillForm.customer_state)}" oninput="updateBillDraft('customer_state', this.value)" /></div>
-                  <div class="field"><label>Billing address</label><input id="b-caddr" value="${esc(draftBillForm.customer_address)}" oninput="updateBillDraft('customer_address', this.value)" /></div>
-                </div>
-              </section>
-              <section class="invoice-editor-card invoice-details-card">
-                <div class="invoice-section-heading"><div><small>02 · DOCUMENT</small><h2>Invoice Details</h2></div><span class="invoice-number-note">${editing ? "Editing existing invoice" : "Invoice number is assigned on save"}</span></div>
-                <div class="invoice-details-grid"><div class="field"><label>Invoice date</label><input id="b-date" type="date" value="${esc(draftBillForm.bill_date)}" onchange="updateBillDraft('bill_date', this.value)" /></div><div class="field"><label>Due date</label><input id="b-due" type="date" value="${esc(draftBillForm.due_date)}" onchange="updateBillDraft('due_date', this.value)" /></div></div>
-              </section>
+              <div class="invoice-editor-banner"><span class="invoice-banner-icon">↗</span><div><strong>Invoice sharing is ready</strong><span>After saving, customers can view or download this invoice from a link without signing in. Delivery can be confirmed from that page.</span></div></div>
+              <div class="invoice-editor-overview">
+                <section class="invoice-editor-card invoice-party-details">
+                  <div class="invoice-section-heading"><div><small>Bill To</small><h2>Customer details</h2></div><button type="button" class="btn btn-sm btn-outline" onclick="openAddCustomerModal()">+ Add Party</button></div>
+                  <div class="invoice-party-grid">
+                    <div class="field invoice-customer-pick"><label>Saved ${billType} customer</label><select onchange="selectBillCustomer(this.value)"><option value="">Walk-in / custom customer</option>${customerOptions}</select></div>
+                    <div class="field"><label>Customer / Business Name *</label><input id="b-cname" required value="${esc(draftBillForm.customer_name)}" oninput="updateBillDraft('customer_name', this.value)" /></div>
+                    <div class="field"><label>Phone</label><input id="b-cphone" value="${esc(draftBillForm.customer_phone)}" oninput="updateBillDraft('customer_phone', this.value)" /></div>
+                    <div class="field"><label>GSTIN</label><input id="b-cgstin" value="${esc(draftBillForm.customer_gstin)}" oninput="updateBillDraft('customer_gstin', this.value)" /></div>
+                    <div class="field"><label>State</label><input id="b-cstate" value="${esc(draftBillForm.customer_state)}" oninput="updateBillDraft('customer_state', this.value)" /></div>
+                    <div class="field"><label>Billing address</label><input id="b-caddr" value="${esc(draftBillForm.customer_address)}" oninput="updateBillDraft('customer_address', this.value)" /></div>
+                  </div>
+                </section>
+                <section class="invoice-editor-card invoice-details-card">
+                  <div class="invoice-section-heading"><div><small>Invoice details</small><h2>Document</h2></div><span class="invoice-number-note">${editing ? "Editing existing invoice" : "Number assigned on save"}</span></div>
+                  <div class="invoice-details-grid"><div class="field"><label>Invoice date</label><input id="b-date" type="date" value="${esc(draftBillForm.bill_date)}" onchange="updateBillDraft('bill_date', this.value)" /></div><div class="field"><label>Due date</label><input id="b-due" type="date" value="${esc(draftBillForm.due_date)}" onchange="updateBillDraft('due_date', this.value)" /></div></div>
+                </section>
+              </div>
               <section class="invoice-editor-card invoice-items-card">
-                <div class="invoice-section-heading"><div><small>03 · PRODUCTS</small><h2>Items</h2></div><div class="invoice-item-actions"><button type="button" class="btn btn-outline" onclick="openAddSkuModal(true, '${billType}')">+ New SKU</button><button type="button" class="btn btn-primary" onclick="openBillItemPicker()">+ Add Item</button></div></div>
+                <div class="invoice-section-heading"><div><small>Items</small><h2>Invoice items</h2></div><div class="invoice-item-actions"><button type="button" class="btn btn-outline" onclick="openAddSkuModal(true, '${billType}')">+ New SKU</button><button type="button" class="btn btn-primary" onclick="openBillItemPicker()">+ Add Item</button></div></div>
                 <div class="table-wrap"><table class="invoice-editor-items"><thead><tr><th>No.</th><th>Item</th><th>HSN</th><th>Available</th><th>Qty</th><th>Price / Item</th><th>Tax</th><th class="num">Amount</th><th></th></tr></thead><tbody id="invoice-item-rows">${itemPickerRows}</tbody></table></div>
                 <div class="invoice-item-footer"><button type="button" class="btn btn-sm btn-outline" onclick="openBillItemPicker()">+ Add another item</button><span>${itemTotal} item${itemTotal === 1 ? "" : "s"}</span></div>
               </section>
               <section class="invoice-editor-lower">
-                <div class="invoice-editor-card invoice-notes-card"><div class="invoice-section-heading"><div><small>04 · OPTIONAL</small><h2>Notes</h2></div></div><textarea id="b-notes" rows="4" placeholder="Add a note for this customer" oninput="updateBillDraft('notes', this.value)">${esc(draftBillForm.notes)}</textarea><div class="invoice-support-links"><span>Public invoice view and delivery confirmation are included after saving.</span></div></div>
+                <div class="invoice-editor-card invoice-notes-card"><div class="invoice-section-heading"><div><small>Optional</small><h2>Notes &amp; terms</h2></div></div><textarea id="b-notes" rows="4" placeholder="Add a note for this customer" oninput="updateBillDraft('notes', this.value)">${esc(draftBillForm.notes)}</textarea><div class="invoice-support-links"><span>Delivery and label printing charges stay separate from product totals.</span></div></div>
                 <aside class="invoice-editor-card invoice-summary-card">
-                  <div class="invoice-section-heading"><div><small>05 · TOTALS</small><h2>Payment Summary</h2></div></div>
+                  <div class="invoice-section-heading"><div><small>Totals</small><h2>Payment summary</h2></div></div>
                   <div class="invoice-cost-fields"><label>Delivery cost <span>₹</span><input type="number" min="0" step="0.01" value="${Number(draftBillForm.delivery_cost || 0)}" oninput="updateBillDraft('delivery_cost', this.value)" /></label><label>Label printing cost <span>₹</span><input type="number" min="0" step="0.01" value="${Number(draftBillForm.label_printing_cost || 0)}" oninput="updateBillDraft('label_printing_cost', this.value)" /></label><label>Discount <span>₹</span><input type="number" min="0" step="0.01" value="${Number(draftBillForm.discount_amount || 0)}" oninput="updateBillDraft('discount_amount', this.value)" /></label></div>
                   <div class="invoice-total-row"><span>Subtotal</span><strong id="invoice-subtotal">₹0.00</strong></div><div class="invoice-total-row"><span>Tax</span><strong id="invoice-tax-total">₹0.00</strong></div><div class="invoice-total-row invoice-grand-row"><span>Total Amount</span><strong id="invoice-grand-total">₹0.00</strong></div>
                   <label class="invoice-payment-label">Amount received</label><div class="invoice-payment-row"><span>₹</span><input id="b-amount-received" type="number" min="0" step="0.01" value="${Number(draftBillForm.amount_received || 0)}" oninput="updateBillDraft('amount_received', this.value)" /><select id="b-payment-mode" onchange="updateBillDraft('payment_mode', this.value)"><option ${draftBillForm.payment_mode === "Cash" ? "selected" : ""}>Cash</option><option ${draftBillForm.payment_mode === "UPI" ? "selected" : ""}>UPI</option><option ${draftBillForm.payment_mode === "Bank Transfer" ? "selected" : ""}>Bank Transfer</option><option ${draftBillForm.payment_mode === "Card" ? "selected" : ""}>Card</option><option ${draftBillForm.payment_mode === "Cheque" ? "selected" : ""}>Cheque</option></select></div>
