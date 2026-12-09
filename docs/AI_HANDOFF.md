@@ -29,12 +29,15 @@ Active Branch: `codex/sales-invoice-flow`
 | `vanyabill/routes_sales.py` | `/api/bills`, `/api/quotations`, `/api/public/...` | Unified invoice numbering (`VT/IN/26-27/...`) + GSTIN/toggle B2B/B2C classification |
 | `vanyabill/routes_inventory.py` | `/api/products`, `/api/stock-ledger`, `/api/orders` | Stock reservation, accept/reject client orders, manual stock adjustments |
 | `vanyabill/routes_parties.py` | `/api/customers`, `/api/clients` | Supports `party_role` (`CUSTOMER`, `SUPPLIER`, `BOTH`) and `PUT /api/customers/<id>` |
-| `vanyabill/routes_reports.py` | `/api/reports`, `/api/dashboard`, `/api/manufacturer-costs`, `/api/settings` | Reports + CSV export + settings (`invoice_prefix`, `gemini_api_key`, `show_roadmap_modules`) |
-| `vanyabill/server.py` | `VanyaBillHandler` HTTP server + static ES module MIME serving | Serves `static/` and dispatches `/api/*` |
+| `vanyabill/routes_purchases.py` | `/api/purchases`, `/api/payments-out`, `/api/expenses` | Stock-adding purchases, transactional edits (`PURCHASE_EDIT`), Payment Out, GST expenses |
+| `vanyabill/routes_ai.py` | `/api/ai/scan-bill` | Gemini API (`gemini-2.5-flash`) PDF/photo extraction with local PDF fallback (5 MB limit) |
+| `vanyabill/routes_reports.py` | `/api/reports`, `/api/dashboard`, `/api/manufacturer-costs`, `/api/settings` | Reports + Net GST ITC calculation + CSV export + settings |
+| `vanyabill/server.py` | `VanyaBillHandler` HTTP server + static ES module MIME serving | Serves `static/` and dispatches GET/POST/PUT/DELETE `/api/*` |
 | `static/index.html` | SPA entry HTML loading `/js/main.js` as ES module | Clean shell |
 | `static/js/state.js` | Shared reactive state, `api()`, `toast()`, `openModal()`, `copyLink()` | Central client helpers |
+| `static/js/scan.js` | Shared Gemini AI + local PDF scan & catalog/party matching helper | Reused across Sales, Purchases, and Expenses |
 | `static/js/print.js` | Printable tax invoice, paper slip, quotation, and imported PDF views | Includes paise-preserving `numberToIndianWords()` |
-| `static/js/views/*.js` | Focused UI views (`dashboard`, `sales`, `inventory`, `parties`, `reports`, `settings`, `client`) | Unified Sales Invoice composer & clean sidebar |
+| `static/js/views/*.js` | Focused UI views (`dashboard`, `sales`, `purchases`, `expenses`, `inventory`, `parties`, `reports`, `settings`, `client`) | Full Phase 1 desktop & responsive views |
 | `static/js/main.js` | App shell, navigation, auth, keyboard shortcuts, `window` bindings | Hides unbuilt stubs unless `show_roadmap_modules === "1"` |
 | `scripts/import_mybillbook_sales.py` | Idempotent CSV importer for myBillBook sales summaries | Loaded 786 records into `imported_sales_summaries` |
 | `scripts/import_mybillbook_invoice_pdfs.py` | PDF parser for all 6 myBillBook item table variants | Uses `vanyabill.pdf_extract` (no external binary required) |
@@ -64,10 +67,18 @@ Active Branch: `codex/sales-invoice-flow`
 
 ---
 
-## 5. Next Steps (Step 2 onward)
+## 5. Completed in Step 2 (2026-12-09)
 
-- **Step 2:** Add `Suppliers` (`party_role`), `Purchase Invoices` (auto-adding stock + input GST), `Payment Out`, `Expenses` (categorized, optional GST, label cost integration), and **Gemini API key** bill/photo scan & autofill (`POST /api/ai/scan-bill`) with mandatory review-before-save.
-- **Step 3:** Add Offline-first PWA (`manifest.json`, `sw.js`, `IndexedDB`) + Tailscale MagicDNS HTTPS setup + two-way Mac sync (`MOB-xxx` temporary numbers reassigned on sync).
-- **Step 4:** Expand Reports (Purchases, Expenses, GST ITC summary), audit mobile/tablet fidelity across every screen, and run full verification.
+1. Added `purchase_invoices`, `purchase_items`, `payments_out`, and `expenses` tables + sequence keys (`purchase_seq`, `payout_seq`, `expense_seq`) in `vanyabill/db.py`.
+2. Implemented `vanyabill/routes_purchases.py` (stock-incrementing Purchase Invoices, transactional `PUT /api/purchases/<id>`, Payment Out balance settlement, and GST-capable categorized Expenses) and updated Dashboard `to_pay` + Reports Net GST ITC in `vanyabill/routes_reports.py`.
+3. Implemented `vanyabill/routes_ai.py` (`POST /api/ai/scan-bill`) supporting Google Gemini REST API (`gemini-2.5-flash`) with user-configured `gemini_api_key` in Settings plus local PDF text fallback when offline.
+4. Built `static/js/scan.js`, `static/js/views/purchases.js`, and `static/js/views/expenses.js`, wired Gemini Bill Scan into Sales, Purchases, and Expenses with mandatory review-before-save, and upgraded `static/js/views/parties.js` with Suppliers, `To Pay`, edit modal, and purchase history.
+
+---
+
+## 6. Next Steps (Step 3 onward)
+
+- **Step 3:** Add Offline-first PWA (`static/manifest.json`, `static/sw.js`, `IndexedDB` mirror + outbox queue) + Tailscale MagicDNS HTTPS setup (`start_tailscale.sh`) + two-way Mac sync (`GET /api/sync/snapshot`, `POST /api/sync/push` handling `MOB-xxx` temporary offline numbers and Mac-wins conflict log).
+- **Step 4:** Expand Reports views (Purchase & Expense summaries, Stock Summary, Party Outstanding), audit mobile/tablet fidelity across every screen, and run full end-to-end verification.
 
 See [`IMPLEMENTATION_PLAN.md`](./IMPLEMENTATION_PLAN.md) and [`FUTURE_REWRITE_ARCHITECTURE.md`](./FUTURE_REWRITE_ARCHITECTURE.md) for full details.

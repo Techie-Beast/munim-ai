@@ -1,12 +1,14 @@
 /* Sales invoices, invoice composer/editor, delivery confirmation, and quotations */
 import { api, closeModal, copyLink, esc, fmtINR, openModal, state, toast, triggerLoadAll, triggerRender } from "../state.js";
 import { billOutstandingAmount, formatBillDate, renderImportedInvoiceDocument, renderPrintableBillHTML } from "../print.js";
+import { matchCatalogProduct, matchPartyByNameOrGstin, runBillScan } from "../scan.js";
 
 let showBillBulkMenu = false;
 export let draftBillItems = [];
 export let draftBillForm = {};
 let createBillPreview = false;
 let editingBillId = null;
+let pendingSalesScanFile = null;
 
 export function billPeriodStart(period) {
   const today = new Date();
@@ -670,10 +672,13 @@ export function renderCreateBillModal() {
         <div class="invoice-editor-body">
           <aside class="invoice-editor-rail">
             <section class="invoice-scan-panel">
-              <div class="invoice-scan-title"><span class="invoice-scan-icon">▧</span><div><strong>Autofill this bill</strong><small>✦ Gemini Bill Scan</small></div><span class="invoice-scan-close" aria-hidden="true">×</span></div>
-              <button class="invoice-scan-drop" type="button" disabled aria-describedby="invoice-scan-status"><strong>▧</strong><span>Drag &amp; drop or upload file</span><small>PDF, JPG, JPEG &amp; PNG supported · max 5 MB</small></button>
-              <button class="btn btn-outline invoice-scan-proceed" type="button" disabled>Proceed</button>
-              <p id="invoice-scan-status" class="invoice-scan-status">Gemini bill scan &amp; autofill will activate in Step 2 (configure your Gemini API key in Settings).</p>
+              <div class="invoice-scan-title"><span class="invoice-scan-icon">✦</span><div><strong>Autofill this bill</strong><small>Gemini AI + Local PDF</small></div></div>
+              <label class="invoice-scan-drop" style="cursor:pointer;">
+                <input type="file" accept=".pdf,image/jpeg,image/png,image/webp" hidden onchange="handleSalesScanFile(this)" />
+                <strong>▤</strong><span>Choose PDF or bill photo</span><small id="sales-scan-file-name">${esc(pendingSalesScanFile?.name || "PDF, JPG, JPEG & PNG · max 5 MB")}</small>
+              </label>
+              <button id="sales-scan-btn" class="btn btn-primary invoice-scan-proceed" type="button" onclick="runSalesScan()">Scan &amp; Autofill</button>
+              <p id="invoice-scan-status" class="invoice-scan-status">${state.settings.gemini_api_key ? "Gemini AI key ready for photos & PDFs." : "No Gemini key set (PDF text fallback works offline; add key in Settings for photos)."}</p>
               <div class="invoice-scan-how"><strong>How it works</strong><span>Upload invoice document</span><span>AI scans and extracts data</span><span>Review fields before saving</span></div>
             </section>
             <div class="invoice-rail-tip"><strong>Quick tips</strong><span>Unified numbering (${esc(state.settings.invoice_prefix || "VT/IN/26-27/")}).</span><span>Entering a GSTIN auto-marks the bill as B2B.</span><span>Stock updates only after you save.</span></div>
@@ -722,6 +727,62 @@ export function renderCreateBillModal() {
   if (!createBillPreview) {
     renderBillItemRows();
     refreshBillSummary();
+  }
+}
+
+export function handleSalesScanFile(input) {
+  pendingSalesScanFile = input.files?.[0] || null;
+  const el = document.getElementById("sales-scan-file-name");
+  if (el) el.textContent = pendingSalesScanFile ? pendingSalesScanFile.name : "PDF, JPG, JPEG & PNG · max 5 MB";
+}
+
+export async function runSalesScan() {
+  if (!pendingSalesScanFile) { toast("Select a bill PDF or photo first.", true); return; }
+  const btn = document.getElementById("sales-scan-btn");
+  const statusEl = document.getElementById("invoice-scan-status");
+  if (btn) btn.disabled = true;
+  if (statusEl) statusEl.textContent = "Scanning invoice...";
+  try {
+    const res = await runBillScan(pendingSalesScanFile, "sales");
+    const ex = res.extracted || {};
+    const matched = matchPartyByNameOrGstin(ex.party_name, ex.party_gstin);
+    const gstin = ex.party_gstin || matched?.gstin || draftBillForm.customer_gstin;
+    Object.assign(draftBillForm, {
+      customer_id: matched ? String(matched.id) : draftBillForm.customer_id,
+      customer_name: matched ? (matched.company_name || matched.name) : (ex.party_name || draftBillForm.customer_name),
+      customer_gstin: gstin,
+      customer_phone: ex.party_phone || matched?.phone || draftBillForm.customer_phone,
+      customer_address: ex.party_address || matched?.address || draftBillForm.customer_address,
+      customer_state: ex.party_state || matched?.state || draftBillForm.customer_state,
+      bill_date: ex.invoice_date || draftBillForm.bill_date,
+      due_date: ex.due_date || draftBillForm.due_date,
+      delivery_cost: Number(ex.delivery_cost || 0),
+      discount_amount: Number(ex.discount_amount || 0),
+      notes: ex.notes || draftBillForm.notes,
+      bill_type: gstin ? "B2B" : draftBillForm.bill_type,
+    });
+    if (Array.isArray(ex.items) && ex.items.length) {
+      draftBillItems = ex.items.map((it) => {
+        const prod = matchCatalogProduct(it);
+        return {
+          product_id: prod ? prod.id : "",
+          sku: prod ? prod.sku : "",
+          item_name: prod ? prod.name : (it.item_name || "Scanned Item"),
+          hsn_code: it.hsn_code || prod?.hsn_code || "",
+          unit: it.unit || prod?.unit || "Unit",
+          qty: Math.max(1, Math.round(Number(it.qty || 1))),
+          unit_price: Number(it.unit_price || prod?.b2c_price || 0),
+          gst_rate: Number(it.gst_rate ?? prod?.gst_rate ?? 0),
+        };
+      });
+    }
+    renderCreateBillModal();
+    toast(res.warning || `Extracted invoice via ${res.source === "gemini" ? "Gemini AI" : "Local PDF"}. Please review before saving.`);
+  } catch (err) {
+    if (statusEl) statusEl.textContent = err.message;
+    toast(err.message, true);
+  } finally {
+    if (btn) btn.disabled = false;
   }
 }
 

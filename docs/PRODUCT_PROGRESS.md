@@ -137,12 +137,17 @@ The user enabled paid access and authorized continued read-only inspection. Seve
 - Fixed `stock_ledger` `CHECK` constraint migration (`INVOICE_EDIT_RESTORE`, `INVOICE_EDIT_SALE`, `PURCHASE`, `PURCHASE_EDIT`), unified Sales Invoices (`VT/IN/26-27/0001` configurable prefix, GSTIN/toggle B2B/B2C auto-classification), and split `app.py` and `static/app.js` into modular `vanyabill/` and `static/js/` packages.
 - Verified `py_compile`, `node --check`, `python3 -m unittest discover -s tests -v` (passing), and live server smoke checks against the migrated database.
 
-### Next actions (Step 2)
+## Step 2 completed (2026-12-09)
 
-1. Build **Purchase Invoices** (stock increment + input GST), **Payment Out**, **Expenses**, and Supplier support in Parties.
-2. Connect **Gemini API key** Purchase/Expense bill scan & autofill (`POST /api/ai/scan-bill`) with review-before-save and local PDF fallback.
-3. Implement Offline-first PWA (`IndexedDB` + Service Worker) and Tailscale HTTPS Mac two-way sync (Step 3).
-4. Expand Reports and audit mobile/tablet fidelity across every module (Step 4).
+- Added `purchase_invoices`, `purchase_items`, `payments_out`, and `expenses` tables and routes (`vanyabill/routes_purchases.py`). Purchase Invoices add stock (`PURCHASE` ledger entries) and support transactional editing (`PURCHASE_EDIT`) and supplier Payment Out settlement.
+- Implemented `POST /api/ai/scan-bill` (`vanyabill/routes_ai.py`) using the user's Gemini API key (`gemini-2.5-flash`) for PDF/photo extraction with offline local PDF fallback and mandatory review-before-save across Sales, Purchases, and Expenses.
+- Updated `Parties` (`static/js/views/parties.js`) with Supplier role support, `To Pay` totals, edit party modal, and purchase/payment history; updated Dashboard `to_pay` and Reports Net GST ITC (`vanyabill/routes_reports.py`).
+- Verified `py_compile`, `node --check`, and expanded `tests/test_app.py` (`test_full_workflow` passed).
+
+### Next actions (Step 3)
+
+1. Implement Offline-first PWA (`manifest.json`, `sw.js`, `IndexedDB`) and Tailscale HTTPS Mac two-way sync (`MOB-xxx` temporary offline IDs + conflict log).
+2. Expand Reports and audit mobile/tablet fidelity across every module (Step 4).
 
 See [`IMPLEMENTATION_PLAN.md`](./IMPLEMENTATION_PLAN.md), [`AI_HANDOFF.md`](./AI_HANDOFF.md), and [`FUTURE_REWRITE_ARCHITECTURE.md`](./FUTURE_REWRITE_ARCHITECTURE.md) for full details.
 

@@ -10,7 +10,7 @@ import urllib.parse
 from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from vanyabill import routes_inventory, routes_parties, routes_reports, routes_sales
+from vanyabill import routes_ai, routes_inventory, routes_parties, routes_purchases, routes_reports, routes_sales
 from vanyabill.auth import get_current_user, require_auth, verify_password
 from vanyabill.db import DB_PATH, HOST, PORT, STATIC_DIR, get_db, init_db, now_iso
 
@@ -106,6 +106,8 @@ class VanyaBillHandler(BaseHTTPRequestHandler):
                 return
             if routes_parties.handle_get(self, conn, user, path, qs):
                 return
+            if routes_purchases.handle_get(self, conn, user, path):
+                return
             if routes_sales.handle_get(self, conn, user, path, qs):
                 return
 
@@ -161,6 +163,10 @@ class VanyaBillHandler(BaseHTTPRequestHandler):
                 return
             if routes_parties.handle_post(self, conn, path, body):
                 return
+            if routes_purchases.handle_post(self, conn, path, body):
+                return
+            if routes_ai.handle_post(self, conn, path, body):
+                return
             if routes_sales.handle_post(self, conn, path, body):
                 return
 
@@ -184,9 +190,25 @@ class VanyaBillHandler(BaseHTTPRequestHandler):
                 return
             if routes_parties.handle_put(self, conn, path, body):
                 return
+            if routes_purchases.handle_put(self, conn, path, body):
+                return
             if routes_sales.handle_put(self, conn, path, body):
                 return
 
+            self.send_json({"error": "Endpoint not found"}, 404)
+        finally:
+            conn.close()
+
+    def do_DELETE(self) -> None:
+        parsed = urllib.parse.urlparse(self.path)
+        path = parsed.path
+        conn = get_db()
+        try:
+            user = require_auth(self, conn, role="admin")
+            if not user:
+                return
+            if routes_purchases.handle_delete(self, conn, path):
+                return
             self.send_json({"error": "Endpoint not found"}, 404)
         finally:
             conn.close()

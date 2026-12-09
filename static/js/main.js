@@ -5,6 +5,8 @@ import { refreshDashboard, renderDashboard } from "./views/dashboard.js";
 import * as sales from "./views/sales.js";
 import * as inventory from "./views/inventory.js";
 import * as parties from "./views/parties.js";
+import * as purchases from "./views/purchases.js";
+import * as expenses from "./views/expenses.js";
 import * as reports from "./views/reports.js";
 import * as settings from "./views/settings.js";
 import * as client from "./views/client.js";
@@ -44,7 +46,7 @@ export function renderLogin() {
       <div class="auth-card">
         <span class="brand-badge">VanyaBill Local</span>
         <h1>Sign in to VanyaBill</h1>
-        <p class="sub">Local-first billing, live inventory reservation, quotations &amp; client portal.</p>
+        <p class="sub">Local-first billing, purchases, expenses, inventory &amp; client portal.</p>
         <form onsubmit="handleLogin(event)">
           <div class="field">
             <label>Username</label>
@@ -112,7 +114,7 @@ export async function loadAll() {
   const o = await api("/api/orders");
   state.orders = o.orders;
   if (state.user.role === "admin") {
-    const [d, b, q, c, cl, mc, st] = await Promise.all([
+    const [d, b, q, c, cl, mc, st, pu, po, ex] = await Promise.all([
       api("/api/dashboard"),
       api("/api/bills"),
       api("/api/quotations"),
@@ -120,6 +122,9 @@ export async function loadAll() {
       api("/api/clients"),
       api("/api/manufacturer-costs"),
       api("/api/settings"),
+      api("/api/purchases"),
+      api("/api/payments-out"),
+      api("/api/expenses"),
     ]);
     state.dashboard = d;
     state.bills = b.bills;
@@ -128,12 +133,22 @@ export async function loadAll() {
     state.clients = cl.clients;
     state.mfgCosts = mc.costs;
     state.settings = st.settings;
+    state.purchases = pu.purchases || [];
+    state.paymentsOut = po.payments_out || [];
+    state.expenses = ex.expenses || [];
   }
 }
 
 export async function switchTab(tab) {
   state.tab = tab;
-  const groupForTab = { customers: "parties", inventory: "items", bills: "sales", quotations: "sales" };
+  const groupForTab = {
+    customers: "parties",
+    inventory: "items",
+    bills: "sales",
+    quotations: "sales",
+    purchases: "purchases",
+    payments_out: "purchases",
+  };
   if (groupForTab[tab]) state.navigationExpanded[groupForTab[tab]] = true;
   if (tab === "inventory") {
     const l = await api("/api/stock-ledger");
@@ -173,7 +188,10 @@ export function renderCreateDropdown(id) {
     <div style="padding:6px 12px;font-size:10px;font-weight:700;color:#64748b;background:#f8fafc;">SALES TRANSACTIONS</div>
     <button onclick="closeCreateMenus();openCreateBillModal('B2C')">Sales Invoice</button>
     <button onclick="closeCreateMenus();openCreateQuoteModal()">Quotation / Estimate</button>
-    <div style="padding:6px 12px;font-size:10px;font-weight:700;color:#64748b;background:#f8fafc;">COSTS</div>
+    <div style="padding:6px 12px;font-size:10px;font-weight:700;color:#64748b;background:#f8fafc;">PURCHASES &amp; EXPENSES</div>
+    <button onclick="closeCreateMenus();openCreatePurchaseModal()">Purchase Invoice</button>
+    <button onclick="closeCreateMenus();openRecordPaymentOutModal()">Payment Out</button>
+    <button onclick="closeCreateMenus();openExpenseModal()">Expense</button>
     <button onclick="closeCreateMenus();openMfgCostModal()">Label Printing Cost</button>
   </div>`;
 }
@@ -190,6 +208,9 @@ export function openUnbuiltModule(label) {
 export function openKeyboardShortcutPanel() {
   const shortcuts = [
     ["Alt + S", "Create Sales Invoice"],
+    ["Alt + P", "Create Purchase Invoice"],
+    ["Alt + O", "Record Payment Out"],
+    ["Alt + E", "Record Expense"],
     ["Alt + Q", "Create Quotation"],
     ["Alt + Y", "Create Party"],
     ["Alt + M", "Create Item"],
@@ -208,6 +229,9 @@ export function handleGlobalShortcut(event) {
   if (event.target?.closest?.("input, textarea, select, [contenteditable='true']") || document.querySelector(".modal-backdrop")) return;
   const actions = {
     s: createInvoiceDirect,
+    p: purchases.openCreatePurchaseModal,
+    o: () => purchases.openRecordPaymentOutModal(),
+    e: expenses.openExpenseModal,
     q: sales.openCreateQuoteModal,
     y: parties.openAddCustomerModal,
     m: () => inventory.openAddSkuModal(false),
@@ -234,7 +258,7 @@ export function renderApp() {
       parties: state.tab === "customers",
       items: state.tab === "inventory",
       sales: state.tab === "bills" || state.tab === "bill_view" || state.tab === "quotations",
-      purchases: false,
+      purchases: state.tab === "purchases" || state.tab === "payments_out",
       staff: false,
     };
     const directItem = (id, label, glyph, badge = 0) => {
@@ -260,14 +284,14 @@ export function renderApp() {
       ${navGroup("parties", "Parties", "♙", [["customers", "All Parties"], [null, "SharedLedger"]])}
       ${navGroup("items", "Items", "◇", [["inventory", "Inventory"], [null, "Godown (Warehouse)"]])}
       ${navGroup("sales", "Sales", "▤", [["bills", "Sales Invoices"], ["quotations", "Quotation / Estimate"], [null, "Payment In"], [null, "Sales Return"], [null, "Credit Note"], [null, "Delivery Challan"], [null, "Proforma Invoice"]])}
-      ${showRoadmap ? navGroup("purchases", "Purchases", "▧", [[null, "Purchase Invoices"], [null, "Payment Out"], [null, "Purchase Return"], [null, "Debit Note"], [null, "Purchase Orders"]]) : ""}
+      ${navGroup("purchases", "Purchases", "▧", [["purchases", "Purchase Invoices"], ["payments_out", "Payment Out"], [null, "Purchase Return"], [null, "Debit Note"], [null, "Purchase Orders"]])}
+      ${directItem("expenses", "Expenses", "▤")}
       ${directItem("reports", "Reports", "▥")}
       ${showRoadmap ? `
         <div class="nav-section">COMING SOON / ROADMAP</div>
         ${directItem("module_cash_bank", "Cash & Bank", "▣")}
         ${directItem("module_einvoice", "E-Invoicing", "▤")}
         ${directItem("module_automated_bills", "Automated Bills", "◷")}
-        ${directItem("module_expenses", "Expenses", "▧")}
         ${directItem("module_pos", "POS Billing", "▣")}
         ${navGroup("staff", "Staff Management", "♧", [[null, "Attendance & Payroll"], [null, "Activity"], [null, "Manage User"]])}
         ${directItem("module_sms", "SMS Marketing", "▣")}` : ""}
@@ -288,6 +312,9 @@ export function renderApp() {
     if (state.tab === "dashboard") bodyHTML = renderDashboard();
     else if (state.tab === "bills") bodyHTML = sales.renderBills(renderCreateDropdown);
     else if (state.tab === "bill_view") bodyHTML = sales.renderBillDetail();
+    else if (state.tab === "purchases") bodyHTML = purchases.renderPurchases();
+    else if (state.tab === "payments_out") bodyHTML = purchases.renderPaymentsOut();
+    else if (state.tab === "expenses") bodyHTML = expenses.renderExpenses();
     else if (state.tab === "inventory") bodyHTML = inventory.renderInventory();
     else if (state.tab === "orders") bodyHTML = inventory.renderAdminOrders();
     else if (state.tab === "quotations") bodyHTML = sales.renderQuotations();
@@ -370,6 +397,8 @@ Object.assign(window, {
   ...sales,
   ...inventory,
   ...parties,
+  ...purchases,
+  ...expenses,
   ...reports,
   ...settings,
   ...client,

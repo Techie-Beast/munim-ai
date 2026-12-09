@@ -749,8 +749,10 @@ tr:hover td { background: #f8faff; }
   .party-workspace-detail { padding: 14px; }
   .party-ledger-summary-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
+.party-summary-tabs.four-col { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.invoice-stats-grid.three-col { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 @media (max-width: 650px) {
-  .party-summary-tabs { grid-template-columns: 1fr; gap: 7px; }
+  .party-summary-tabs, .party-summary-tabs.four-col, .invoice-stats-grid.three-col { grid-template-columns: 1fr; gap: 7px; }
   .party-summary-tabs button { min-height: 56px; }
   .party-register-tools { align-items: stretch; flex-wrap: wrap; }
   .party-register-tools .invoice-search { flex: 1 1 100%; }

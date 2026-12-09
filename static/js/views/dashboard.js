@@ -78,10 +78,10 @@ export function renderDashboard() {
         <div class="ov-value">${fmtINR(toCollect)}</div>
         <div class="ov-sub">B2B sales: ${fmtINR(b2bRevenue)} • B2C sales: ${fmtINR(b2cRevenue)}</div>
       </div>
-      <div class="ov-card ov-pay" onclick="switchTab('mfg_costs')">
-        <div class="ov-label">↑ To Pay (Unbilled Label Costs)</div>
+      <div class="ov-card ov-pay" onclick="switchTab('purchases')">
+        <div class="ov-label">↑ To Pay (Purchases, Expenses &amp; Labels)</div>
         <div class="ov-value">${fmtINR(d.to_pay)}</div>
-        <div class="ov-sub">Manufacturer label printing invoices</div>
+        <div class="ov-sub">Purchases: ${fmtINR(d.purchase_total || 0)} • Expenses: ${fmtINR(d.expense_total || 0)}</div>
       </div>
       <div class="ov-card ov-bank" onclick="switchTab('reports')">
         <div class="ov-label">🏛 Total Collected (Paid)</div>
@@ -111,6 +111,8 @@ export function renderDashboard() {
           <div style="font-size:12px;color:#64748b;margin-bottom:12px;">Generate shareable public links &amp; OTP/paper delivery slips</div>
           <div style="display:flex;gap:6px;justify-content:center;flex-wrap:wrap;">
             <button class="btn btn-sm btn-primary" onclick="createInvoiceDirect()">+ Sales Invoice</button>
+            <button class="btn btn-sm btn-outline" onclick="openCreatePurchaseModal()">+ Purchase</button>
+            <button class="btn btn-sm btn-outline" onclick="openExpenseModal()">+ Expense</button>
             <button class="btn btn-sm btn-outline" onclick="openCreateQuoteModal()">+ Quote</button>
           </div>
         </div>

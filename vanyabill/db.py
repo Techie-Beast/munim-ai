@@ -343,6 +343,87 @@ def init_db() -> None:
                 notes TEXT DEFAULT '',
                 created_at TEXT NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS purchase_invoices (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                purchase_number TEXT UNIQUE NOT NULL,
+                supplier_invoice_no TEXT DEFAULT '',
+                supplier_id INTEGER,
+                supplier_name TEXT NOT NULL,
+                supplier_phone TEXT DEFAULT '',
+                supplier_gstin TEXT DEFAULT '',
+                supplier_state TEXT DEFAULT 'Haryana',
+                supplier_address TEXT DEFAULT '',
+                purchase_date TEXT NOT NULL,
+                due_date TEXT DEFAULT '',
+                subtotal REAL NOT NULL DEFAULT 0,
+                gst_total REAL NOT NULL DEFAULT 0,
+                cgst_total REAL NOT NULL DEFAULT 0,
+                sgst_total REAL NOT NULL DEFAULT 0,
+                igst_total REAL NOT NULL DEFAULT 0,
+                delivery_cost REAL NOT NULL DEFAULT 0,
+                other_charges REAL NOT NULL DEFAULT 0,
+                discount_amount REAL NOT NULL DEFAULT 0,
+                grand_total REAL NOT NULL DEFAULT 0,
+                payment_status TEXT NOT NULL DEFAULT 'UNPAID' CHECK(payment_status IN ('PAID', 'PARTIAL', 'UNPAID')),
+                amount_paid REAL NOT NULL DEFAULT 0,
+                payment_mode TEXT DEFAULT 'Bank Transfer',
+                notes TEXT DEFAULT '',
+                source_scan_json TEXT DEFAULT '',
+                created_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS purchase_items (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                purchase_id INTEGER NOT NULL,
+                product_id INTEGER,
+                sku TEXT DEFAULT '',
+                item_name TEXT NOT NULL,
+                hsn_code TEXT DEFAULT '',
+                unit TEXT DEFAULT 'Unit',
+                qty INTEGER NOT NULL,
+                unit_price REAL NOT NULL,
+                gst_rate REAL NOT NULL DEFAULT 0,
+                gst_amount REAL NOT NULL DEFAULT 0,
+                line_total REAL NOT NULL,
+                FOREIGN KEY (purchase_id) REFERENCES purchase_invoices(id) ON DELETE CASCADE
+            );
+
+            CREATE TABLE IF NOT EXISTS payments_out (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                payment_number TEXT UNIQUE NOT NULL,
+                supplier_id INTEGER,
+                supplier_name TEXT NOT NULL,
+                purchase_id INTEGER,
+                payment_date TEXT NOT NULL,
+                amount REAL NOT NULL,
+                discount_amount REAL NOT NULL DEFAULT 0,
+                payment_mode TEXT DEFAULT 'Bank Transfer',
+                reference_no TEXT DEFAULT '',
+                notes TEXT DEFAULT '',
+                created_at TEXT NOT NULL,
+                FOREIGN KEY (purchase_id) REFERENCES purchase_invoices(id) ON DELETE SET NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS expenses (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                expense_number TEXT UNIQUE NOT NULL,
+                expense_date TEXT NOT NULL,
+                category TEXT NOT NULL DEFAULT 'General',
+                party_name TEXT DEFAULT '',
+                party_gstin TEXT DEFAULT '',
+                original_invoice_no TEXT DEFAULT '',
+                with_gst INTEGER NOT NULL DEFAULT 0,
+                subtotal REAL NOT NULL DEFAULT 0,
+                gst_rate REAL NOT NULL DEFAULT 0,
+                gst_amount REAL NOT NULL DEFAULT 0,
+                total_amount REAL NOT NULL DEFAULT 0,
+                payment_mode TEXT DEFAULT 'Cash',
+                payment_status TEXT NOT NULL DEFAULT 'PAID' CHECK(payment_status IN ('PAID', 'UNPAID')),
+                notes TEXT DEFAULT '',
+                linked_mfg_cost_id INTEGER,
+                created_at TEXT NOT NULL
+            );
             """
         )
 
@@ -392,6 +473,9 @@ def init_db() -> None:
             "terms_conditions": "1. Goods once sold will not be taken back or exchanged\n2. All disputes are subject to Faridabad jurisdiction only",
             "invoice_prefix": "VT/IN/26-27/",
             "invoice_seq": "1",
+            "purchase_seq": "1",
+            "payout_seq": "1",
+            "expense_seq": "1",
             "b2b_seq": "1",
             "b2c_seq": "1",
             "quote_seq": "1",

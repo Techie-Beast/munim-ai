@@ -94,6 +94,22 @@ def handle_get(handler, conn: sqlite3.Connection, user: dict, path: str, qs: dic
             ).fetchall()
         )
         mfg_total = sum(c["amount"] for c in mfg_costs)
+        purchases = rows_to_list(
+            conn.execute(
+                "SELECT * FROM purchase_invoices WHERE purchase_date >= ? AND purchase_date <= ? ORDER BY purchase_date DESC, id DESC",
+                (start_dt, end_dt),
+            ).fetchall()
+        )
+        purchases_total = sum(p["grand_total"] for p in purchases)
+        purchase_gst_itc = sum(p["gst_total"] for p in purchases)
+        expenses = rows_to_list(
+            conn.execute(
+                "SELECT * FROM expenses WHERE expense_date >= ? AND expense_date <= ? ORDER BY expense_date DESC, id DESC",
+                (start_dt, end_dt),
+            ).fetchall()
+        )
+        expenses_total = sum(e["total_amount"] for e in expenses)
+        expense_gst_itc = sum(e["gst_amount"] for e in expenses)
 
         if export_fmt == "csv":
             buf = io.StringIO()
@@ -116,11 +132,20 @@ def handle_get(handler, conn: sqlite3.Connection, user: dict, path: str, qs: dic
                 "b2c_revenue": round(b2c_total, 2),
                 "total_revenue": round(b2b_total + b2c_total, 2),
                 "gst_collected": round(gst_total, 2),
+                "purchases_count": len(purchases),
+                "purchases_total": round(purchases_total, 2),
+                "purchase_gst_itc": round(purchase_gst_itc, 2),
+                "expenses_count": len(expenses),
+                "expenses_total": round(expenses_total, 2),
+                "expense_gst_itc": round(expense_gst_itc, 2),
+                "net_gst_liability": round(gst_total - purchase_gst_itc - expense_gst_itc, 2),
                 "delivery_billed": round(delivery_total, 2),
                 "label_cost_billed": round(label_billed, 2),
                 "manufacturer_label_spend": round(mfg_total, 2),
             },
             "bills": bills,
+            "purchases": purchases,
+            "expenses": expenses,
             "stock_movements": ledger,
             "manufacturer_costs": mfg_costs,
         })
@@ -141,7 +166,12 @@ def handle_get(handler, conn: sqlite3.Connection, user: dict, path: str, qs: dic
         total_collected += imported_paid[0]
         paid_bill_count += imported_paid[1]
         imported_sales_count, imported_sales_total = conn.execute("SELECT COUNT(*), COALESCE(SUM(amount), 0) FROM imported_sales_summaries").fetchone()
-        to_pay = conn.execute("SELECT COALESCE(SUM(amount), 0) FROM manufacturer_costs WHERE billed_to_client = 0").fetchone()[0]
+        purchase_to_pay = conn.execute("SELECT COALESCE(SUM(MAX(0, grand_total - amount_paid)), 0) FROM purchase_invoices WHERE payment_status IN ('UNPAID', 'PARTIAL')").fetchone()[0]
+        expense_unpaid = conn.execute("SELECT COALESCE(SUM(total_amount), 0) FROM expenses WHERE payment_status = 'UNPAID'").fetchone()[0]
+        mfg_unbilled = conn.execute("SELECT COALESCE(SUM(amount), 0) FROM manufacturer_costs WHERE billed_to_client = 0").fetchone()[0]
+        to_pay = purchase_to_pay + expense_unpaid + mfg_unbilled
+        purchase_total = conn.execute("SELECT COALESCE(SUM(grand_total), 0) FROM purchase_invoices").fetchone()[0]
+        expense_total = conn.execute("SELECT COALESCE(SUM(total_amount), 0) FROM expenses").fetchone()[0]
         pending_orders = conn.execute("SELECT COUNT(*) FROM client_orders WHERE status='PENDING'").fetchone()[0]
         latest_txns = rows_to_list(
             conn.execute(
@@ -160,6 +190,9 @@ def handle_get(handler, conn: sqlite3.Connection, user: dict, path: str, qs: dic
             "to_collect": round(to_collect, 2),
             "delivered_to_collect": round(delivered_to_collect, 2),
             "to_pay": round(to_pay, 2),
+            "purchase_to_pay": round(purchase_to_pay, 2),
+            "purchase_total": round(purchase_total, 2),
+            "expense_total": round(expense_total, 2),
             "total_collected": round(total_collected, 2),
             "paid_bill_count": paid_bill_count,
             "imported_sales_count": imported_sales_count,

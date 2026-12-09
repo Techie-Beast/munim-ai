@@ -1,5 +1,7 @@
+import base64
 import json
 import os
+from pathlib import Path
 import tempfile
 import threading
 import unittest
@@ -103,11 +105,66 @@ class TestVanyaBill(unittest.TestCase):
         _, pub_qt = self.req("GET", f"/api/public/quotations/{qt['public_token']}")
         self.assertEqual(pub_qt["quotation"]["quote_number"], qt["quote_number"])
 
-        # 9. Manufacturer label printing cost + Reports
+        # 9. Manufacturer label printing cost + Purchases + Payment Out + Expenses + AI PDF Scan + Reports
         _, mc = self.req("POST", "/api/manufacturer-costs", {"manufacturer_name": "PrintPack India", "description": "200ml label plate", "amount": 4500.0}, token=adm_tok)
         self.assertGreater(mc["id"], 0)
+
+        # Create & edit supplier party
+        _, sup = self.req("POST", "/api/customers", {"name": "Himalaya Bottling", "party_role": "SUPPLIER", "gstin": "06AABCH1122K1Z9"}, token=adm_tok)
+        self.req("PUT", f"/api/customers/{sup['id']}", {"name": "Himalaya Bottling Co", "party_role": "SUPPLIER", "gstin": "06AABCH1122K1Z9"}, token=adm_tok)
+
+        # Purchase invoice adds stock, then edit adjusts stock, then Payment Out settles balance
+        _, pi = self.req("POST", "/api/purchases", {
+            "supplier_id": sup["id"],
+            "supplier_name": "Himalaya Bottling Co",
+            "supplier_invoice_no": "HB-2026-88",
+            "amount_paid": 1000.0,
+            "items": [{"product_id": p1["id"], "qty": 20, "unit_price": 120.0, "gst_rate": 18.0}],
+        }, token=adm_tok)
+        self.assertTrue(pi["purchase_number"].startswith("PI-"))
+        _, prods_after_pi = self.req("GET", "/api/products", token=adm_tok)
+        p1_pi = [x for x in prods_after_pi["products"] if x["id"] == p1["id"]][0]
+        self.assertEqual(p1_pi["stock_qty"], init_stock - 10 - 3 + 20)
+
+        self.req("PUT", f"/api/purchases/{pi['id']}", {
+            "supplier_id": sup["id"],
+            "supplier_name": "Himalaya Bottling Co",
+            "supplier_invoice_no": "HB-2026-88",
+            "amount_paid": 1000.0,
+            "items": [{"product_id": p1["id"], "qty": 25, "unit_price": 120.0, "gst_rate": 18.0}],
+        }, token=adm_tok)
+        _, prods_after_pi_edit = self.req("GET", "/api/products", token=adm_tok)
+        p1_pi_edit = [x for x in prods_after_pi_edit["products"] if x["id"] == p1["id"]][0]
+        self.assertEqual(p1_pi_edit["stock_qty"], init_stock - 10 - 3 + 25)
+
+        _, po = self.req("POST", "/api/payments-out", {
+            "purchase_id": pi["id"],
+            "supplier_name": "Himalaya Bottling Co",
+            "amount": 2540.0,
+            "payment_mode": "UPI",
+        }, token=adm_tok)
+        self.assertTrue(po["payment_number"].startswith("POUT-"))
+        _, plist = self.req("GET", "/api/purchases", token=adm_tok)
+        self.assertEqual(plist["purchases"][0]["payment_status"], "PAID")
+
+        # Expenses + delete
+        _, ex = self.req("POST", "/api/expenses", {"category": "Transport & Freight", "party_name": "Fast Cargo", "subtotal": 1000.0, "with_gst": True, "gst_rate": 18}, token=adm_tok)
+        self.assertEqual(ex["total_amount"], 1180.0)
+        _, ex_del = self.req("POST", "/api/expenses", {"category": "Office & Misc", "subtotal": 200.0}, token=adm_tok)
+        self.req("DELETE", f"/api/expenses/{ex_del['id']}", token=adm_tok)
+
+        # Local PDF fallback scan
+        sample_pdf = Path(__file__).resolve().parents[1] / "data" / "imports" / "mybillbook_pdfs" / "VT_IN_24-25_0001.pdf"
+        if sample_pdf.is_file():
+            b64 = base64.b64encode(sample_pdf.read_bytes()).decode("ascii")
+            _, scan_res = self.req("POST", "/api/ai/scan-bill", {"filename": sample_pdf.name, "mime_type": "application/pdf", "data_base64": b64, "mode": "sales"}, token=adm_tok)
+            self.assertEqual(scan_res["source"], "local_pdf")
+            self.assertTrue(scan_res["extracted"]["invoice_number"].startswith("VT/IN/"))
+
         _, rep = self.req("GET", "/api/reports?period=monthly", token=adm_tok)
         self.assertEqual(rep["summary"]["total_bills"], 2)
+        self.assertEqual(rep["summary"]["purchases_count"], 1)
+        self.assertEqual(rep["summary"]["expenses_count"], 1)
 
 
 if __name__ == "__main__":

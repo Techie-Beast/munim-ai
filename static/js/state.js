@@ -17,6 +17,9 @@ export const state = {
   partyDetailTab: "transactions",
   products: [],
   bills: [],
+  purchases: [],
+  paymentsOut: [],
+  expenses: [],
   orders: [],
   quotations: [],
   customers: [],
@@ -28,6 +31,10 @@ export const state = {
   report: null,
   cart: {},
   billViewId: null,
+  purchaseFilter: "ALL",
+  purchaseSearch: "",
+  expenseCategory: "ALL",
+  expenseSearch: "",
 };
 
 let renderAppFn = () => {};

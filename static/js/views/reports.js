@@ -33,9 +33,9 @@ export function renderReports() {
     </div>
     <div class="kpi-grid">
       <div class="kpi-card"><div class="label">Total Revenue (${esc(r?.start_date)} to ${esc(r?.end_date)})</div><div class="value">${fmtINR(s.total_revenue)}</div></div>
-      <div class="kpi-card"><div class="label">B2B (${s.b2b_count || 0} bills)</div><div class="value">${fmtINR(s.b2b_revenue)}</div></div>
-      <div class="kpi-card"><div class="label">B2C (${s.b2c_count || 0} bills)</div><div class="value">${fmtINR(s.b2c_revenue)}</div></div>
-      <div class="kpi-card"><div class="label">GST Collected</div><div class="value">${fmtINR(s.gst_collected)}</div></div>
+      <div class="kpi-card"><div class="label">Purchases (${s.purchases_count || 0} bills)</div><div class="value">${fmtINR(s.purchases_total)}</div></div>
+      <div class="kpi-card"><div class="label">Expenses (${s.expenses_count || 0})</div><div class="value">${fmtINR(s.expenses_total)}</div></div>
+      <div class="kpi-card"><div class="label">Net GST (Out ${fmtINR(s.gst_collected)} − ITC ${fmtINR((s.purchase_gst_itc || 0) + (s.expense_gst_itc || 0))})</div><div class="value">${fmtINR(s.net_gst_liability)}</div></div>
     </div>
     <div class="card">
       <div class="card-header"><h3>Stock Movement Summary</h3></div>
