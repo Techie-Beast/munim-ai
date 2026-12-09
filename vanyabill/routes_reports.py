@@ -117,8 +117,31 @@ def handle_get(handler, conn: sqlite3.Connection, user: dict, path: str, qs: dic
             writer.writerow(["Bill Number", "Type", "Date", "Customer", "GSTIN", "Subtotal", "GST", "Delivery", "Label Cost", "Grand Total", "Payment Status", "Delivery Status"])
             for b in bills:
                 writer.writerow([b["bill_number"], b["bill_type"], b["bill_date"], b["customer_name"], b["customer_gstin"], b["subtotal"], b["gst_total"], b["delivery_cost"], b["label_printing_cost"], b["grand_total"], b["payment_status"], b["delivery_status"]])
-            handler.send_csv(f"vanyabill_report_{start_dt}_to_{end_dt}.csv", buf.getvalue())
+            handler.send_csv(f"vanyabill_sales_{start_dt}_to_{end_dt}.csv", buf.getvalue())
             return True
+
+        if export_fmt == "purchases_csv":
+            buf = io.StringIO()
+            writer = csv.writer(buf)
+            writer.writerow(["Purchase Number", "Date", "Supplier", "Supplier Bill #", "GSTIN", "Subtotal", "Input GST", "Grand Total", "Amount Paid", "Status"])
+            for p in purchases:
+                writer.writerow([p["purchase_number"], p["purchase_date"], p["supplier_name"], p["supplier_invoice_no"], p["supplier_gstin"], p["subtotal"], p["gst_total"], p["grand_total"], p["amount_paid"], p["payment_status"]])
+            handler.send_csv(f"vanyabill_purchases_{start_dt}_to_{end_dt}.csv", buf.getvalue())
+            return True
+
+        if export_fmt == "expenses_csv":
+            buf = io.StringIO()
+            writer = csv.writer(buf)
+            writer.writerow(["Expense Number", "Date", "Category", "Party", "Ref #", "With GST", "Subtotal", "GST", "Total", "Payment Mode", "Status"])
+            for e in expenses:
+                writer.writerow([e["expense_number"], e["expense_date"], e["category"], e["party_name"], e["original_invoice_no"], "Yes" if e["with_gst"] else "No", e["subtotal"], e["gst_amount"], e["total_amount"], e["payment_mode"], e["payment_status"]])
+            handler.send_csv(f"vanyabill_expenses_{start_dt}_to_{end_dt}.csv", buf.getvalue())
+            return True
+
+        imported_in_period = conn.execute(
+            "SELECT COUNT(*), COALESCE(SUM(amount), 0) FROM imported_sales_summaries WHERE invoice_date >= ? AND invoice_date <= ?",
+            (start_dt, end_dt),
+        ).fetchone()
 
         handler.send_json({
             "period": period,
@@ -132,6 +155,8 @@ def handle_get(handler, conn: sqlite3.Connection, user: dict, path: str, qs: dic
                 "b2c_revenue": round(b2c_total, 2),
                 "total_revenue": round(b2b_total + b2c_total, 2),
                 "gst_collected": round(gst_total, 2),
+                "imported_sales_count": imported_in_period[0],
+                "imported_sales_total": round(imported_in_period[1], 2),
                 "purchases_count": len(purchases),
                 "purchases_total": round(purchases_total, 2),
                 "purchase_gst_itc": round(purchase_gst_itc, 2),

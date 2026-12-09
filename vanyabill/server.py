@@ -11,7 +11,7 @@ from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from vanyabill import routes_ai, routes_inventory, routes_parties, routes_purchases, routes_reports, routes_sales, routes_sync
-from vanyabill.auth import get_current_user, require_auth, verify_password
+from vanyabill.auth import get_current_user, hash_password, require_auth, verify_password
 from vanyabill.db import DB_PATH, HOST, PORT, STATIC_DIR, get_db, init_db, now_iso
 
 MIME_OVERRIDES = {
@@ -100,6 +100,20 @@ class VanyaBillHandler(BaseHTTPRequestHandler):
             if not user:
                 return
 
+            if path == "/api/auth/change-password":
+                current_pw = body.get("current_password") or ""
+                new_pw = body.get("new_password") or ""
+                if len(new_pw) < 6:
+                    self.send_json({"error": "New password must be at least 6 characters"}, 400)
+                    return
+                row = conn.execute("SELECT password_hash FROM users WHERE id = ?", (user["id"],)).fetchone()
+                if not row or not verify_password(current_pw, row["password_hash"]):
+                    self.send_json({"error": "Current password is incorrect"}, 400)
+                    return
+                conn.execute("UPDATE users SET password_hash = ? WHERE id = ?", (hash_password(new_pw), user["id"]))
+                self.send_json({"ok": True})
+                return
+
             if routes_reports.handle_get(self, conn, user, path, qs):
                 return
             if routes_inventory.handle_get(self, conn, user, path):
@@ -150,6 +164,20 @@ class VanyaBillHandler(BaseHTTPRequestHandler):
 
             user = require_auth(self, conn)
             if not user:
+                return
+
+            if path == "/api/auth/change-password":
+                current_pw = body.get("current_password") or ""
+                new_pw = body.get("new_password") or ""
+                if len(new_pw) < 6:
+                    self.send_json({"error": "New password must be at least 6 characters"}, 400)
+                    return
+                row = conn.execute("SELECT password_hash FROM users WHERE id = ?", (user["id"],)).fetchone()
+                if not row or not verify_password(current_pw, row["password_hash"]):
+                    self.send_json({"error": "Current password is incorrect"}, 400)
+                    return
+                conn.execute("UPDATE users SET password_hash = ? WHERE id = ?", (hash_password(new_pw), user["id"]))
+                self.send_json({"ok": True})
                 return
 
             if routes_inventory.handle_client_post(self, conn, user, path, body):

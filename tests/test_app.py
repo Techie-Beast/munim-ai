@@ -206,6 +206,17 @@ class TestVanyaBill(unittest.TestCase):
         _, logs = self.req("GET", "/api/sync/logs", token=adm_tok)
         self.assertGreaterEqual(len(logs["logs"]), 2)
 
+        # 11. Password change & new CSV report exports
+        _, pw_res = self.req("POST", "/api/auth/change-password", {"current_password": "admin123", "new_password": "newpass123"}, token=adm_tok)
+        self.assertTrue(pw_res["ok"])
+        _, adm2 = self.req("POST", "/api/auth/login", {"username": "admin", "password": "newpass123"})
+        self.assertTrue(bool(adm2["token"]))
+        for exp_kind in ("csv", "purchases_csv", "expenses_csv"):
+            r = urllib.request.Request(f"{self.base}/api/reports?period=monthly&export={exp_kind}", headers={"Authorization": f"Bearer {adm2['token']}"})
+            with urllib.request.urlopen(r) as resp:
+                self.assertEqual(resp.status, 200)
+                self.assertIn("text/csv", resp.headers.get("Content-Type", ""))
+
 
 if __name__ == "__main__":
     unittest.main()

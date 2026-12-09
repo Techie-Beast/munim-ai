@@ -88,8 +88,11 @@ Active Branch: `codex/sales-invoice-flow`
 
 ---
 
-## 7. Next Steps (Step 4)
+## 7. Completed in Step 4 (2026-12-10)
 
-- **Step 4:** Expand Reports views (Purchase & Expense summaries, Stock Summary, Party Outstanding), audit mobile/tablet fidelity across every screen, and run full end-to-end verification.
+1. Expanded `GET /api/reports` (`vanyabill/routes_reports.py`) with `purchases_csv` / `expenses_csv` exports and historical imported sales period totals; rebuilt `static/js/views/reports.js` into 4 report tabs (`Sales & GST`, `Purchases & Expenses`, `Stock Summary`, `Party Outstanding`).
+2. Added `POST /api/auth/change-password` (`vanyabill/server.py`) and an Account Security password-change card + Phone Sync guide link in `static/js/views/settings.js`.
+3. Polished mobile/tablet responsiveness in `static/styles.css` (modal sizing, single-column mobile forms, touch table scrolling).
+4. Verified all syntax checks, `tests/test_app.py`, and full live smoke test against `data/vanyabill.db`. Phase 1 Personal-Use Launch is ready!
 
 See [`IMPLEMENTATION_PLAN.md`](./IMPLEMENTATION_PLAN.md) and [`FUTURE_REWRITE_ARCHITECTURE.md`](./FUTURE_REWRITE_ARCHITECTURE.md) for full details.

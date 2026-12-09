@@ -150,10 +150,11 @@ The user enabled paid access and authorized continued read-only inspection. Seve
 - Added installable PWA manifest & Service Worker (`static/manifest.json`, `static/icon.svg`, `static/sw.js`), `IndexedDB` store (`static/js/offline_db.js`), and two-way sync UI (`static/js/sync.js`) wired into Sales, Purchases, Expenses, Parties, and Mobile Drawer navigation.
 - Added `start_tailscale.sh` for trusted Tailscale MagicDNS HTTPS on iPhone/Android and verified all checks & `tests/test_app.py`.
 
-### Next actions (Step 4)
+## Step 4 completed (2026-12-10) — Phase 1 Launch Ready
 
-1. Expand Reports views (Purchase & Expense summaries, Stock Summary, Party Outstanding) and audit desktop/mobile/tablet fidelity across every screen.
-2. Run final end-to-end verification and update handoff docs for go-live.
+- Expanded Reports (`vanyabill/routes_reports.py`, `static/js/views/reports.js`) with `Sales & GST`, `Purchases & Expenses`, `Stock Summary`, and `Party Outstanding` tabs plus CSV exports for Sales, Purchases, and Expenses.
+- Added `POST /api/auth/change-password` and Account Security card in Settings (`static/js/views/settings.js`), plus mobile/tablet responsive polish in `static/styles.css`.
+- Verified `py_compile`, `node --check`, `tests/test_app.py`, and full HTTP smoke checks against `data/vanyabill.db` (786 sales invoices, 136 customers, 33 products). Phase 1 is complete and ready for daily personal use on Mac and iPhone/Android (via Tailscale HTTPS PWA).
 
 See [`IMPLEMENTATION_PLAN.md`](./IMPLEMENTATION_PLAN.md), [`AI_HANDOFF.md`](./AI_HANDOFF.md), and [`FUTURE_REWRITE_ARCHITECTURE.md`](./FUTURE_REWRITE_ARCHITECTURE.md) for full details.
 

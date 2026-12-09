@@ -845,4 +845,12 @@ tr:hover td { background: #f8faff; }
     z-index: 70;
   }
   .main { padding: 12px 14px; }
+  .modal-backdrop { padding: 10px; }
+  .modal { padding: 15px; max-height: 92vh; }
+  .doc-sheet { padding: 16px; margin: 10px auto; }
+  .table-wrap { -webkit-overflow-scrolling: touch; }
+}
+@media (max-width: 520px) {
+  .form-grid { grid-template-columns: 1fr; }
+  .invoice-stats-grid { grid-template-columns: 1fr; }
 }

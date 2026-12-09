@@ -1,4 +1,4 @@
-/* Business settings, invoicing prefix, Gemini API key, and roadmap toggle */
+/* Business settings, invoicing prefix, Gemini API key, roadmap toggle, and password change */
 import { api, esc, state, toast, triggerLoadAll, triggerRender } from "../state.js";
 
 let pendingSignatureData = null;
@@ -25,7 +25,8 @@ export function renderSettings() {
   const sig = pendingSignatureData !== null ? pendingSignatureData : (s.signature_data || "");
   return `
     <div class="topbar">
-      <div><h2>Business Settings</h2><small style="color:#64748b;">Edit Your Company Settings, Invoice Prefix, AI Key &amp; Preferences</small></div>
+      <div><h2>Business Settings</h2><small style="color:#64748b;">Edit Your Company Settings, Invoice Prefix, AI Key, Phone Sync &amp; Password</small></div>
+      <button class="btn btn-outline" onclick="openSyncCenterModal()">↻ Phone Sync &amp; Tailscale Guide</button>
     </div>
     <form onsubmit="saveSettings(event)">
       <div class="dash-split">
@@ -80,7 +81,16 @@ export function renderSettings() {
           <button class="btn btn-primary" style="width:100%;justify-content:center;margin-top:14px;" type="submit">Save Changes</button>
         </div>
       </div>
-    </form>`;
+    </form>
+
+    <div class="card">
+      <div class="card-header"><h3>Account Security (Change Login Password)</h3></div>
+      <form onsubmit="changeAdminPassword(event)" class="form-grid" style="align-items:end;">
+        <div class="field" style="margin:0;"><label>Current Password *</label><input id="pw-cur" type="password" required /></div>
+        <div class="field" style="margin:0;"><label>New Password (min 6 chars) *</label><input id="pw-new" type="password" minlength="6" required /></div>
+        <button class="btn btn-outline" type="submit">Update Password</button>
+      </form>
+    </div>`;
 }
 
 export async function saveSettings(e) {
@@ -113,4 +123,22 @@ export async function saveSettings(e) {
   toast("Business Settings saved!");
   await triggerLoadAll();
   triggerRender();
+}
+
+export async function changeAdminPassword(e) {
+  e.preventDefault();
+  try {
+    await api("/api/auth/change-password", {
+      method: "POST",
+      body: JSON.stringify({
+        current_password: document.getElementById("pw-cur").value,
+        new_password: document.getElementById("pw-new").value,
+      }),
+    });
+    document.getElementById("pw-cur").value = "";
+    document.getElementById("pw-new").value = "";
+    toast("Password updated!");
+  } catch (err) {
+    toast(err.message, true);
+  }
 }
