@@ -1,11 +1,13 @@
 # VanyaBill product replication progress
 
-Updated: 2026-12-08 (Asia/Kolkata)
+Updated: 2026-12-09 (Asia/Kolkata)
 
 ## Working agreement
 
 - Keep VanyaBill-specific inventory, customer portal, label-cost, delivery, and local-data features available while matching the reference UI.
-- Separate speculative AI, GST filing, and installable-web-app initiatives from the myBillBook replication work.
+- Develop mobile/tablet fidelity alongside each desktop module.
+- Show a similarly styled VanyaBill upgrade state when the reference feature is plan-gated, while keeping existing enhancements available.
+- Include confirmed myBillBook AI features in parity work; keep novel AI, GST filing, and installable-web-app initiatives separate.
 - Do not merge preview work. Leave review requests open for product-owner approval.
 - Do not submit or alter reference invoices while inspecting screens.
 
@@ -27,17 +29,50 @@ Updated: 2026-12-08 (Asia/Kolkata)
 - Sales navigation includes Sales Invoices, Quotation / Estimate, Payment In, Sales Return, Credit Note, Delivery Challan, and Proforma Invoice. Purchases includes Purchase Invoices, Payment Out, Purchase Return, Debit Note, and Purchase Orders.
 - Reports groups GST, transaction, item, and party reports, including GSTR-1, GSTR-2, GSTR-3B, Sales Summary, Daybook, Stock Summary, Party Statement, and Party Wise Outstanding.
 - Cash & Bank shows total balance, cash in hand, bank accounts, unlinked transactions, account actions, and transaction history. Expenses is a date and category filtered register with Create Expense.
-- The reference account currently has an expired-plan prompt. Create Party and report detail actions were gated by an upgrade/paywall prompt, so those flows were not explored beyond their visible entry points. No subscription settings were changed.
+- Before paid access, some creation and reporting actions were blocked by subscription prompts. Paid access has since exposed more of the application; staff plan-gated actions remain unavailable. No subscription settings were changed.
 - Settings exposes Account, Manage Business, Invoice Settings, Print Settings, Manage Users, Reminders, CA Reports Sharing, Pricing, Refer & Earn, Help And Support, and Logout.
 - Invoice Settings includes selectable invoice themes, color/theme settings, and options for showing party balance, free item quantity, item descriptions, alternate units, phone number, invoice time, price history, party details, item-table columns, and miscellaneous details. Print Settings has Compact/Advanced/Simple/Classic layouts, paper sizes, logo upload, and visibility options.
-- Subscription access is expired on the reference account. This gated some create/report screens; subscription plans were left untouched.
+- The prior subscription gate is no longer assumed to apply after the user enabled paid access. Continue to avoid subscription actions or staff-plan purchases.
+
+### Paid-session follow-up (2026-12-09)
+
+The user enabled paid access and authorized continued read-only inspection. Several modules and screens that were previously gated are now available. The screen-by-screen capture and implementation sequence is in [`REFERENCE_CLONE_PLAN.md`](./REFERENCE_CLONE_PLAN.md).
+
+- Confirmed the visible sidebar groups: Dashboard; Parties; Items; Sales; Purchases; Reports; Cash & Bank; E-Invoicing; Automated Bills; Expenses; POS Billing; Staff Management; SMS Marketing; Settings. Staff Management expands to Attendance & Payroll, Activity, and Manage User. Utilities and Online Payments were not present in the paid-session sidebar observed during this pass.
+- Purchase Invoices, Payment Out, Purchase Return, and Purchase Orders registers and representative composer forms were inspected. Purchase Return links to a purchase invoice; Purchase Order adds a valid-till field and uses a distinct PO number/date.
+- Reports dashboard groups GST, Transaction, Item, and Party reports. GSTR-1's filter, export/print actions, three voucher tabs, and tax-oriented columns were inspected. No GST report was submitted to a government portal.
+- Cash & Bank overview, account detail, Add/Reduce Money dialog, and Transfer dialog were inspected and closed without saving. No account details or private transaction values are retained in product notes.
+- E-Invoicing register filters and columns were inspected. Automated Bills overview and recurring-invoice composer were inspected, including schedule interval, dates, payment terms, and generated-count preview.
+- Expenses register and blank form were inspected. POS Billing opens a focused counter screen with item search, keyboard shortcuts, bill summary, customer details, and Save & Print / Save Bill actions; no bill was saved.
+- Staff Management exposes Attendance & Payroll, Activity, and Manage User. Some staff operations are gated by a separate staff plan. No plan purchase or user-management change was attempted.
+- Reminder settings and CA Reports Sharing were opened read-only. Reminder settings expose party SMS schedules, owner payment alerts, low-stock reminders, purchase reminders, and daily summaries. Sharing exposes recurring GST report sharing options; nothing was changed.
+- Sales follow-up: the Previous Fiscal Year preset exposes reference register data beyond the default Last 365 Days window. Invoice detail has a document preview, right-side Payment History, PDF/print, e-way bill/e-invoice, payment, Profit Details, and overflow actions. Edit History opens a Pro Max-only plan prompt; no upgrade action was taken.
+- Quotation / Estimate, Payment In, Sales Return, Credit Note, Delivery Challan, and Proforma Invoice registers and blank create forms were inspected without saving. Quotation and Proforma support optional due dates; Credit Note links an invoice; Delivery Challan has no collection/payment controls.
+- Create Party was inspected across Basic Details, Address, Credit Settings, Contact Person Details, Party Bank Account, and Custom Fields. The party workspace profile, ledger, item-wise report, and transaction view were also reviewed.
+- SharedLedger is a split, searchable party/ledger workspace in view-only mode with a date filter, ledger download, party balance details, and transaction list.
+- Item create sections Basic Details, Stock Details, Pricing Details, and Custom Fields, item details, edit modal, and Adjust Stock dialog were inspected. “Advance Details” is a grouping label. The register supports search across name, HSN, SKU, IMEI, batch, serial, and custom fields. Item edits disable Opening Stock; stock changes remain a separate adjustment flow.
+- Paid-session follow-up also covered the SMS Promotion landing page, account/subscription and billing-history layout, plan-comparison page, Refer & Earn page, embedded Help and Support page, Debit Note register and blank composer, and the Profit and Loss report. No campaign, message, subscription, voucher, receipt, or referral was submitted.
+- Profit and Loss exposes a date range, Excel/email/PDF export actions, and a particulars/amount table for sales, returns, purchases, tax, stock, gross profit, other income, expenses, and net profit.
+- Stock Summary has value/quantity cards, category/date filters, Excel/email/PDF actions, and item/batch/code/purchase price/selling price/quantity/value columns. Party Wise Outstanding has party-category/date filters, All/To Collect/To Pay tabs, Excel/email/PDF actions, and name/category/contact/closing-balance columns. These are report layouts only; private rows are not retained.
+- No record, reminder, sharing setting, subscription, staff pack, or financial movement was created or modified during this pass.
+
+### AI scan and cross-device decisions (2026-12-09)
+
+- The owner confirmed that mobile fidelity should be developed alongside each module and plan-gated reference features should have a similarly styled upgrade state.
+- The paid dashboard's **Scan & Record Bills — Powered by Mira AI** panel has **Create Sales** and **Create Purchase** modes. It accepts PDF, JPG, JPEG, and PNG files with a 5 MB limit. We switched modes only; no file chooser was opened and no document was uploaded.
+- Official help documents Mira AI purchase-bill extraction for supplier/party, items, HSN, tax, and totals. The user reviews extracted details before saving; new suppliers/items are only committed on save; unfinished scans appear under Incomplete Scans; saved scans are identified; successfully saved name corrections can be remembered; and purchases update stock on save. [Purchase scan help](https://knowledge.mybillbook.in/articles/0277647-scan-and-record-a-purchase-bill-with-mira-ai-web)
+- The live dashboard's Create Sales mode is visible, but the complete sales-scan behavior is not yet confirmed. Keep it as an open reference check.
+- myBillBook advertises an AI invoice-theme designer and AI-assisted collections through myCashFlo. Invoice Settings in the paid account opened a sectioned manual theme editor, but no AI prompt or image-reference control appeared. myCashFlo and advertised AI bank reconciliation/stock updates have not been inspected as usable account flows. Track these as candidates, not assumed implementation requirements. [AI invoice design and scan](https://mybillbook.in/s/features/gst-billing-and-invoicing/), [myCashFlo overview](https://mybillbook.in/)
+- The public product page also describes AI bank reconciliation and stock updates under “AI Powered Hissab Kitaab”; this is a marketing claim until its actual screens, data requirements, and save/review behavior are observed. [myBillBook product overview](https://mybillbook.in/)
+- Barcode scanning in sales/POS is a separate workflow and should not be labelled AI without confirmation.
+- Keep extracted values reviewable before saving. Do not upload real business bills during reference inspection; use a non-sensitive sample only if the owner provides one.
 
 ### VanyaBill customer portal
 
 - The existing client view is a compact catalog with SKU, product description, available stock, price, GST, per-unit delivery, and quantity controls. It explains that placing an order reserves stock.
 - The catalog loaded successfully with the local demo client. The My Orders & OTP navigation control did not change the visible screen during manual inspection; this needs an interaction check/fix before treating order history as verified.
 - No order was placed and no local business data was changed during the portal inspection.
-- The local admin All Parties screen currently separates portal logins from saved customers and does not yet have the reference balance tabs or per-party transaction/profile/ledger workspace.
+- The local admin All Parties screen now combines saved customers, portal clients, and invoice-only parties in the reference-style register. Portal account management remains available as a separate expandable table.
 
 ## Implemented in the current working tree
 
@@ -60,18 +95,50 @@ Updated: 2026-12-08 (Asia/Kolkata)
 ## Screens/flows still to inspect
 
 - Dashboard visual comparison and date-range behavior; VanyaBill dashboard calculations are already documented above.
-- Parties list, party detail, and create/edit (reference creation gated by the expired-plan prompt); local customer login/portal interactions.
-- Items detail/create/edit, stock adjustment, and category/filter behavior (reference item detail observed; create form not reached).
-- Quotations, payment-in, delivery challan, credit-note, and sales-return reference flows.
+- Party edit behavior and party report filters; local customer login/portal interactions.
+- Finish reference comparison of item create/edit and stock adjustment; the reference flows were inspected, but no record was submitted.
+- Sales voucher detail/conversion flows and Payment In allocation; purchase document edit/conversion and payment allocation flows.
 - Client portal catalog, order placement, reservation, order review/accept/reject, and delivery OTP screens.
 - VanyaBill-only enhancements: client orders, label printing costs, public links, delivery confirmation, and stock-on-the-fly.
-- Settings, business identity, invoice numbering, taxes, bank/UPI, signature, and print styling.
+- Remaining settings and transaction detail flows listed in [`REFERENCE_CLONE_PLAN.md`](./REFERENCE_CLONE_PLAN.md), including confirmation of AI entry points and plan gates.
+
+## Current working-tree note
+
+- `static/app.js` contains uncommitted party-register and workspace changes that merge customers, portal clients, and invoice-only parties into a reference-style register with All / To Collect / To Pay filters and Transactions / Profile / Ledger / Item Wise Report tabs.
+- The party workspace has responsive split-pane styling, reference-like summary cards, a prefilled Create Sales Invoice action, a four-card ledger summary, and ledger rows aligned to the observed voucher/serial/payment mode/credit/debit/balance/due-date columns. The browser comparison confirmed register → party workspace and ledger/profile/transactions navigation. Keep the work pending for user review; item-wise report data remains sales-only because local purchase documents are not implemented.
+- A dedicated screen-by-screen map and implementation order now lives in [`REFERENCE_CLONE_PLAN.md`](./REFERENCE_CLONE_PLAN.md), including paid-session sales, party, inventory, reports, settings, accounting, staff and AI capability inventories plus remaining work.
+- The paid-session reference review is read-only. Reference account identifiers, private party/invoice values, financial records, billing receipt details, and custom terms text are intentionally excluded from these notes.
+
+### Party screen implementation update (2026-12-09)
+
+- Matched the All Parties summary-card, register, searchable two-pane workspace, profile tabs, and ledger visual structure against the paid reference while preserving the VanyaBill portal-login account table.
+- Corrected the ledger rendering so each row matches the eight visible columns. Invoice balances are calculated as a running outstanding balance, and party totals show receivable, overdue, sales, and received values.
+- The workspace's Create Sales Invoice action now starts a draft prefilled with the selected party's available details. Existing delivery, payment, portal, and stock workflows remain present.
+- Local browser inspection confirmed the reference-style To Collect total still counts delivered outstanding invoices only; undelivered balances remain visible in the party's full account balance.
+- No local business record was saved or changed during this visual review. The local preview was closed after inspection; the authenticated reference session remains available for the next pass.
+
+### Sales invoice register comparison (2026-12-09)
+
+- Matched the register's four reference summary cards (Total Sales, Paid, Unpaid, Cancelled) and default Last 365 Days date range. Added the reference's day/week/month/quarter/fiscal-year and custom date presets.
+- Unpaid summary uses remaining balances, including partially paid invoices. A separate payment-status filter keeps the VanyaBill partial-payment feature available without replacing the reference card layout.
+- Removed the duplicate B2C Invoice button; B2B/B2C creation remains available from the split create-menu arrow, and the main CTA still opens a new invoice.
+- Added the top-right keyboard-help panel and Alt shortcut map from the reference. Shortcuts route to implemented local flows where available; unbuilt transaction modules currently keep their “will be matched later” placeholder behavior.
+- Compared the local list visually against the paid reference. No invoice records were edited or saved. Manual visual review only; no automated tests were added or run.
+
+### Current plan and next actions
+
+1. Continue the read-only screen inventory with priority on the complete sales invoice create/edit/payment and conversion flows; capture desktop and mobile behavior together.
+2. Inspect gated prompts within their parent flows and recreate those states locally without activating an external plan.
+3. Capture Mira AI's purchase scan review state with synthetic/non-sensitive input, and verify the dashboard's Create Sales scan mode. Inspect AI theme, myCashFlo, and Hissab Kitaab entry points before treating them as parity scope.
+4. Implement each next module with desktop and mobile fidelity together, retain VanyaBill-specific behavior, and update this log as each screen is reviewed.
+
+**What I need from the owner now:** nothing. A sample supplier bill is only needed if you want extraction checked against a real layout; otherwise I can use synthetic data. No login, subscription, or record action is pending.
 
 ## Separate open decisions
 
 These are product proposals, not part of myBillBook parity. Keep each on its own preview branch and draft review request; do not merge without approval.
 
-- **AI assistance:** Decide which tasks to assist first (for example, OCR/import, item/customer matching, anomaly checks, or plain-language reporting), which data may be sent to an AI provider, and what requires human confirmation. Keep the default local/private path explicit.
+- **New VanyaBill AI:** Decide separately on features beyond mapped myBillBook AI parity (such as anomaly checks or plain-language reporting), including provider/data boundaries and human confirmation.
 - **GST filing:** Decide filing scope, supported returns, data source, validation rules, filing-provider/API approach, credential storage, and explicit approval before any submission. Treat filing as an open decision pending current official requirements and qualified review.
 - **Cross-platform web app:** Decide whether to evolve the existing browser app into a responsive installable PWA, how offline writes/sync/conflicts should work, and whether a hosted multi-tenant service is in scope. Browser access should remain the default; no separate native download is assumed.
 
@@ -79,6 +146,6 @@ These are product proposals, not part of myBillBook parity. Keep each on its own
 
 - Review invoice row/detail/edit/payment behavior and approve any remaining field/visual differences.
 - Choose the first client/party/inventory flow to prioritize if the observed reference differs materially from existing VanyaBill behavior.
-- Decide the AI task and data boundary, if any.
+- Review AI candidates after their live entry points and gates are captured; decide separately on any novel VanyaBill AI capability.
 - Decide whether GST filing should be read-only preparation, return generation, or provider-assisted submission.
 - Decide whether the web app should support offline use and install prompts in the first PWA preview.

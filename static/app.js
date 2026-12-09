@@ -5,9 +5,15 @@ const state = {
   tab: "dashboard",
   billFilter: "ALL",
   billPaymentFilter: "TOTAL",
-  billPeriod: "ALL",
+  billPeriod: "LAST_365",
+  billCustomStart: "",
+  billCustomEnd: "",
   billSearch: "",
   navigationExpanded: {},
+  partyFilter: "ALL",
+  partySearch: "",
+  partySelectedKey: "",
+  partyDetailTab: "transactions",
   products: [],
   bills: [],
   orders: [],
@@ -776,19 +782,44 @@ function renderDashboard() {
 function billPeriodStart(period) {
   const today = new Date();
   const start = new Date(today.getFullYear(), today.getMonth(), today.getDate());
-  if (period === "30D") start.setDate(start.getDate() - 29);
+  const monday = (date) => {
+    const value = new Date(date);
+    value.setDate(value.getDate() - ((value.getDay() + 6) % 7));
+    return value;
+  };
+  if (period === "YESTERDAY") start.setDate(start.getDate() - 1);
+  else if (period === "THIS_WEEK") return monday(start);
+  else if (period === "LAST_WEEK") { const lastMonday = monday(start); lastMonday.setDate(lastMonday.getDate() - 7); return lastMonday; }
+  else if (period === "LAST_7") start.setDate(start.getDate() - 6);
   else if (period === "THIS_MONTH") start.setDate(1);
+  else if (period === "PREVIOUS_MONTH") { start.setDate(1); start.setMonth(start.getMonth() - 1); }
+  else if (period === "30D") start.setDate(start.getDate() - 29);
+  else if (period === "THIS_QUARTER") start.setMonth(Math.floor(start.getMonth() / 3) * 3, 1);
+  else if (period === "PREVIOUS_QUARTER") { start.setMonth(Math.floor(start.getMonth() / 3) * 3 - 3, 1); }
   else if (period === "THIS_FY") start.setFullYear(start.getMonth() >= 3 ? start.getFullYear() : start.getFullYear() - 1, 3, 1);
   else if (period === "LAST_FY") start.setFullYear(start.getMonth() >= 3 ? start.getFullYear() - 1 : start.getFullYear() - 2, 3, 1);
+  else if (period === "LAST_365") start.setDate(start.getDate() - 364);
+  else if (period === "CUSTOM") return state.billCustomStart ? new Date(`${state.billCustomStart}T00:00:00`) : null;
+  else if (period === "TODAY") return start;
   else return null;
   return start;
 }
 
 function getBillListBase() {
   const start = billPeriodStart(state.billPeriod);
-  const end = state.billPeriod === "LAST_FY"
-    ? new Date(start.getFullYear() + 1, 2, 31, 23, 59, 59)
-    : new Date(9999, 11, 31);
+  const today = new Date();
+  today.setHours(23, 59, 59, 999);
+  let end = new Date(9999, 11, 31);
+  if (state.billPeriod === "TODAY") end = today;
+  else if (state.billPeriod === "YESTERDAY") { end = new Date(start); end.setHours(23, 59, 59, 999); }
+  else if (state.billPeriod === "THIS_WEEK") { end = new Date(start); end.setDate(end.getDate() + 6); end.setHours(23, 59, 59, 999); }
+  else if (state.billPeriod === "LAST_WEEK") { end = new Date(start); end.setDate(end.getDate() + 6); end.setHours(23, 59, 59, 999); }
+  else if (state.billPeriod === "PREVIOUS_MONTH") end = new Date(start.getFullYear(), start.getMonth() + 1, 0, 23, 59, 59, 999);
+  else if (state.billPeriod === "THIS_QUARTER") end = new Date(start.getFullYear(), start.getMonth() + 3, 0, 23, 59, 59, 999);
+  else if (state.billPeriod === "PREVIOUS_QUARTER") end = new Date(start.getFullYear(), start.getMonth() + 3, 0, 23, 59, 59, 999);
+  else if (state.billPeriod === "LAST_FY") end = new Date(start.getFullYear() + 1, 2, 31, 23, 59, 59, 999);
+  else if (state.billPeriod === "CUSTOM") end = state.billCustomEnd ? new Date(`${state.billCustomEnd}T23:59:59`) : new Date(9999, 11, 31);
+  else if (start && !["30D", "LAST_7", "LAST_365"].includes(state.billPeriod)) end = today;
   return state.bills.filter((bill) => {
     const date = new Date(`${bill.bill_date}T00:00:00`);
     const typeMatches = state.billFilter === "ALL" || bill.bill_type === state.billFilter;
@@ -801,7 +832,7 @@ function getVisibleBills() {
   const search = (state.billSearch || "").trim().toLocaleLowerCase();
   return base.filter((bill) => {
     const payMatches = state.billPaymentFilter === "TOTAL" ||
-      (state.billPaymentFilter === "PARTIAL" ? bill.payment_status === "PARTIAL" : bill.payment_status === state.billPaymentFilter);
+      (state.billPaymentFilter === "UNPAID" ? !["PAID", "CANCELLED"].includes(bill.payment_status) : bill.payment_status === state.billPaymentFilter);
     const text = [bill.bill_number, bill.customer_name, bill.customer_phone, bill.customer_gstin, bill.bill_type, bill.payment_status, bill.delivery_status].join(" ").toLocaleLowerCase();
     return payMatches && (!search || text.includes(search));
   });
@@ -837,6 +868,48 @@ function openBillDetail(id) {
   state.tab = "bill_view";
   state.navigationExpanded.sales = true;
   renderApp();
+}
+
+function openKeyboardShortcutPanel() {
+  const shortcuts = [
+    ["Alt + S", "Create Sales Invoice"], ["Alt + B", "POS Billing"],
+    ["Alt + P", "Purchase Invoice"], ["Alt + I", "Payment In"],
+    ["Alt + O", "Payment Out"], ["Alt + C", "Sales Return"],
+    ["Alt + R", "Purchase Return"], ["Alt + Q", "Quotation"],
+    ["Alt + E", "Expense"], ["Alt + Y", "Party"],
+    ["Alt + M", "Item"], ["Alt + H", "Customer Support"],
+  ];
+  openModal("Keyboard shortcuts", `<p class="shortcut-panel-hint">Press <kbd>Alt</kbd> to open or close the shortcuts panel.</p><div class="shortcut-panel-list">${shortcuts.map(([keys, label]) => `<div class="shortcut-panel-row"><span>${esc(label)}</span><kbd>${esc(keys)}</kbd></div>`).join("")}</div>`);
+}
+
+function handleGlobalShortcut(event) {
+  if (event.key === "Alt" && !event.repeat && state.user?.role === "admin") {
+    event.preventDefault();
+    if (document.querySelector(".shortcut-panel-list")) closeModal();
+    else if (!document.querySelector(".modal-backdrop")) openKeyboardShortcutPanel();
+    return;
+  }
+  if (!event.altKey || event.ctrlKey || event.metaKey || state.user?.role !== "admin" || event.repeat) return;
+  if (event.target?.closest?.("input, textarea, select, [contenteditable='true']") || document.querySelector(".modal-backdrop")) return;
+  const actions = {
+    s: createInvoiceDirect,
+    b: () => openUnbuiltModule("POS Billing"),
+    p: () => openUnbuiltModule("Purchase Invoice"),
+    i: () => openUnbuiltModule("Payment In"),
+    o: () => openUnbuiltModule("Payment Out"),
+    c: () => openUnbuiltModule("Sales Return"),
+    r: () => openUnbuiltModule("Purchase Return"),
+    q: openCreateQuoteModal,
+    e: () => openUnbuiltModule("Expense"),
+    y: openAddCustomerModal,
+    m: () => openAddSkuModal(false),
+    h: () => openUnbuiltModule("Customer Support"),
+  };
+  const action = actions[event.key.toLowerCase()];
+  if (action) {
+    event.preventDefault();
+    action();
+  }
 }
 
 function backToBills() {
@@ -882,8 +955,8 @@ function renderBills() {
   const base = getBillListBase();
   const filtered = getVisibleBills();
   const paid = base.filter((b) => b.payment_status === "PAID");
-  const unpaid = base.filter((b) => b.payment_status === "UNPAID");
-  const partial = base.filter((b) => b.payment_status === "PARTIAL");
+  const unpaid = base.filter((b) => !["PAID", "CANCELLED"].includes(b.payment_status));
+  const cancelled = base.filter((b) => b.payment_status === "CANCELLED");
   const rows = filtered
     .map((b) => {
       const paymentLabel = b.payment_status === "PARTIAL" ? "Partially Paid" : b.payment_status === "PAID" ? "Paid" : "Unpaid";
@@ -924,28 +997,47 @@ function renderBills() {
       <div class="invoice-top-actions">
         <button class="btn btn-sm btn-outline" onclick="switchTab('reports')">Reports</button>
         <button class="btn btn-sm btn-outline" onclick="switchTab('settings')">⚙ Settings</button>
+        <button class="btn btn-sm btn-outline invoice-shortcut-button" title="Keyboard shortcuts" aria-label="Keyboard shortcuts" onclick="openKeyboardShortcutPanel()">⌨</button>
       </div>
     </div>
     <div class="invoice-stats-grid">
       ${statCard("TOTAL", "Total Sales", moneyTotal(base), "stat-total")}
       ${statCard("PAID", "Paid", moneyTotal(paid), "stat-paid")}
-      ${statCard("UNPAID", "Unpaid", moneyTotal(unpaid), "stat-unpaid")}
-      ${statCard("PARTIAL", "Partially Paid", partial.reduce((sum, bill) => sum + billOutstandingAmount(bill), 0), "stat-partial")}
+      ${statCard("UNPAID", "Unpaid", unpaid.reduce((sum, bill) => sum + billOutstandingAmount(bill), 0), "stat-unpaid")}
+      ${statCard("CANCELLED", "Cancelled", moneyTotal(cancelled), "stat-cancelled")}
     </div>
     <div class="invoice-toolbar">
       <label class="invoice-search"><span aria-hidden="true">⌕</span><input id="bill-search" type="search" placeholder="Search invoice or party" value="${esc(state.billSearch)}" oninput="state.billSearch=this.value;applyBillSearch()" /></label>
       <select aria-label="Invoice date range" class="invoice-filter" onchange="state.billPeriod=this.value;renderApp()">
-        <option value="ALL" ${state.billPeriod === "ALL" ? "selected" : ""}>All dates</option>
-        <option value="30D" ${state.billPeriod === "30D" ? "selected" : ""}>Last 30 days</option>
+        <option value="TODAY" ${state.billPeriod === "TODAY" ? "selected" : ""}>Today</option>
+        <option value="YESTERDAY" ${state.billPeriod === "YESTERDAY" ? "selected" : ""}>Yesterday</option>
+        <option value="THIS_WEEK" ${state.billPeriod === "THIS_WEEK" ? "selected" : ""}>This week</option>
+        <option value="LAST_WEEK" ${state.billPeriod === "LAST_WEEK" ? "selected" : ""}>Last week</option>
+        <option value="LAST_7" ${state.billPeriod === "LAST_7" ? "selected" : ""}>Last 7 days</option>
         <option value="THIS_MONTH" ${state.billPeriod === "THIS_MONTH" ? "selected" : ""}>This month</option>
-        <option value="THIS_FY" ${state.billPeriod === "THIS_FY" ? "selected" : ""}>This financial year</option>
-        <option value="LAST_FY" ${state.billPeriod === "LAST_FY" ? "selected" : ""}>Previous financial year</option>
+        <option value="PREVIOUS_MONTH" ${state.billPeriod === "PREVIOUS_MONTH" ? "selected" : ""}>Previous month</option>
+        <option value="30D" ${state.billPeriod === "30D" ? "selected" : ""}>Last 30 days</option>
+        <option value="THIS_QUARTER" ${state.billPeriod === "THIS_QUARTER" ? "selected" : ""}>This quarter</option>
+        <option value="PREVIOUS_QUARTER" ${state.billPeriod === "PREVIOUS_QUARTER" ? "selected" : ""}>Previous quarter</option>
+        <option value="THIS_FY" ${state.billPeriod === "THIS_FY" ? "selected" : ""}>Current fiscal year</option>
+        <option value="LAST_FY" ${state.billPeriod === "LAST_FY" ? "selected" : ""}>Previous fiscal year</option>
+        <option value="LAST_365" ${state.billPeriod === "LAST_365" ? "selected" : ""}>Last 365 days</option>
+        <option value="ALL" ${state.billPeriod === "ALL" ? "selected" : ""}>All dates</option>
+        <option value="CUSTOM" ${state.billPeriod === "CUSTOM" ? "selected" : ""}>Custom</option>
       </select>
       <select aria-label="Invoice type" class="invoice-filter" onchange="state.billFilter=this.value;renderApp()">
         <option value="ALL" ${state.billFilter === "ALL" ? "selected" : ""}>All types</option>
         <option value="B2B" ${state.billFilter === "B2B" ? "selected" : ""}>B2B</option>
         <option value="B2C" ${state.billFilter === "B2C" ? "selected" : ""}>B2C</option>
       </select>
+      <select aria-label="Invoice payment status" class="invoice-filter" onchange="state.billPaymentFilter=this.value;renderApp()">
+        <option value="TOTAL" ${state.billPaymentFilter === "TOTAL" ? "selected" : ""}>All statuses</option>
+        <option value="PAID" ${state.billPaymentFilter === "PAID" ? "selected" : ""}>Paid</option>
+        <option value="UNPAID" ${state.billPaymentFilter === "UNPAID" ? "selected" : ""}>Unpaid</option>
+        <option value="PARTIAL" ${state.billPaymentFilter === "PARTIAL" ? "selected" : ""}>Partially paid</option>
+        <option value="CANCELLED" ${state.billPaymentFilter === "CANCELLED" ? "selected" : ""}>Cancelled</option>
+      </select>
+      ${state.billPeriod === "CUSTOM" ? `<input class="invoice-filter" aria-label="Start date" type="date" value="${esc(state.billCustomStart)}" onchange="state.billCustomStart=this.value;renderApp()" /><input class="invoice-filter" aria-label="End date" type="date" value="${esc(state.billCustomEnd)}" onchange="state.billCustomEnd=this.value;renderApp()" />` : ""}
       <div class="invoice-toolbar-spacer"></div>
       <div class="bill-bulk-wrap">
         <button class="btn btn-outline" onclick="toggleBillBulkMenu()">▤ Bulk Actions ▾</button>
@@ -960,7 +1052,6 @@ function renderBills() {
         <button class="invoice-create-arrow" aria-label="Show create options" onclick="toggleCreateMenu('create-dd-top')">▾</button>
         ${renderCreateDropdown("create-dd-top")}
       </div>
-      <button class="btn btn-outline" onclick="openCreateBillModal('B2C')">B2C Invoice</button>
     </div>
     <div class="card invoice-table-card">
       <div class="table-wrap">
@@ -1903,19 +1994,152 @@ async function downloadReportCSV() {
 }
 
 /* ---------------- Customers & Client Logins ---------------- */
+function getPartyRegister() {
+  const parties = new Map();
+  const normalize = (value) => String(value || "").trim().toLocaleLowerCase();
+  const aliases = new Map();
+  const ensure = (key, name) => {
+    if (!parties.has(key)) parties.set(key, { key, name: name || "Unnamed party", customer: null, client: null, bills: [] });
+    return parties.get(key);
+  };
+  const attachAlias = (party, value) => {
+    const normalized = normalize(value);
+    if (normalized) aliases.set(normalized, party);
+  };
+  state.customers.forEach((customer) => {
+    const party = ensure(`customer:${customer.id}`, customer.company_name || customer.name);
+    party.customer = customer;
+    attachAlias(party, customer.name);
+    attachAlias(party, customer.company_name);
+  });
+  state.clients.forEach((client) => {
+    const name = client.company_name || client.full_name;
+    let party = aliases.get(normalize(name)) || aliases.get(normalize(client.full_name));
+    if (!party) party = ensure(`client:${client.id}`, name);
+    party.client = client;
+    attachAlias(party, name);
+    attachAlias(party, client.full_name);
+  });
+  state.bills.forEach((bill) => {
+    const name = bill.customer_name || "Unnamed party";
+    let party = bill.customer_id ? parties.get(`customer:${bill.customer_id}`) : null;
+    party = party || aliases.get(normalize(name));
+    if (!party) party = ensure(`name:${normalize(name)}`, name);
+    party.bills.push(bill);
+    attachAlias(party, name);
+  });
+  return [...parties.values()].map((party, index) => {
+    const outstanding = party.bills.reduce((sum, bill) => sum + billOutstandingAmount(bill), 0);
+    const collectible = party.bills.reduce((sum, bill) => sum + (bill.delivery_status === "DELIVERED" ? billOutstandingAmount(bill) : 0), 0);
+    const lastBill = party.bills.slice().sort((a, b) => String(b.bill_date).localeCompare(String(a.bill_date)) || Number(b.id) - Number(a.id))[0];
+    return { ...party, index, outstanding, collectible, lastBill, type: party.customer?.customer_type || (party.client || party.bills.some((bill) => bill.bill_type === "B2B") ? "B2B" : "B2C") };
+  }).sort((a, b) => a.name.localeCompare(b.name));
+}
+
+function openPartyWorkspace(encodedKey) {
+  state.partySelectedKey = decodeURIComponent(encodedKey);
+  state.partyDetailTab = "transactions";
+  renderApp();
+}
+
+function createInvoiceForParty(encodedKey) {
+  const party = getPartyRegister().find((entry) => entry.key === decodeURIComponent(encodedKey));
+  if (!party) return createInvoiceDirect();
+  const source = party.customer || party.client || {};
+  const billType = party.type === "B2C" ? "B2C" : "B2B";
+  openCreateBillModal(billType);
+  draftBillForm.customer_id = party.customer?.id ? String(party.customer.id) : "";
+  draftBillForm.customer_name = party.name;
+  draftBillForm.customer_phone = source.phone || party.lastBill?.customer_phone || "";
+  draftBillForm.customer_gstin = source.gstin || party.lastBill?.customer_gstin || "";
+  draftBillForm.customer_address = source.address || party.lastBill?.customer_address || "";
+  draftBillForm.customer_state = source.state || party.lastBill?.customer_state || state.settings.business_state || "Haryana";
+  renderCreateBillModal(billType);
+}
+
+function setPartyDetailTab(tab) {
+  state.partyDetailTab = tab;
+  renderApp();
+}
+
+function renderPartyWorkspace(parties, party) {
+  const query = state.partySearch.trim().toLocaleLowerCase();
+  const filtered = parties.filter((item) => {
+    const matchesSearch = !query || [item.name, item.customer?.phone, item.client?.phone, item.customer?.gstin, item.client?.gstin].join(" ").toLocaleLowerCase().includes(query);
+    const matchesType = state.partyFilter === "ALL" || (state.partyFilter === "TO_COLLECT" ? item.collectible > 0 : false);
+    return matchesSearch && matchesType;
+  });
+  const listRows = filtered.map((item) => `
+    <button class="party-list-row ${item.key === party.key ? "active" : ""}" onclick="openPartyWorkspace('${encodeURIComponent(item.key)}')">
+      <span><strong>${esc(item.name)}</strong><small>${esc(item.type)}${item.lastBill ? ` · ${esc(item.lastBill.bill_number)}` : " · No invoices yet"}</small></span>
+      <strong>${fmtINR(item.outstanding)}</strong>
+    </button>`).join("");
+  const tabs = [["transactions", "Transactions"], ["profile", "Profile"], ["ledger", "Ledger"], ["items", "Item Wise Report"]];
+  let detail = "";
+  if (state.partyDetailTab === "profile") {
+    const source = party.customer || party.client || {};
+    detail = `<div class="party-profile-grid">
+      <div><small>PARTY TYPE</small><strong>${esc(party.type)}</strong></div>
+      <div><small>PHONE</small><strong>${esc(source.phone || "—")}</strong></div>
+      <div><small>EMAIL</small><strong>${esc(source.email || "—")}</strong></div>
+      <div><small>GSTIN</small><strong>${esc(source.gstin || "Non-GSTIN")}</strong></div>
+      <div class="party-profile-wide"><small>ADDRESS</small><strong>${esc(source.address || "—")}</strong></div>
+      ${party.client ? `<div><small>PORTAL LOGIN</small><strong>${esc(party.client.username)} · ${party.client.is_active ? "Active" : "Inactive"}</strong></div>` : `<div><small>PORTAL LOGIN</small><strong>No client login linked</strong></div>`}
+    </div>`;
+  } else if (state.partyDetailTab === "items") {
+    const itemTotals = new Map();
+    party.bills.forEach((bill) => (bill.items || []).forEach((item) => {
+      const key = `${item.sku || ""}|${item.item_name || "Item"}`;
+      const current = itemTotals.get(key) || { name: item.item_name || "Item", sku: item.sku || "—", qty: 0, total: 0 };
+      current.qty += Number(item.qty || 0);
+      current.total += Number(item.line_total || 0);
+      itemTotals.set(key, current);
+    }));
+    const rows = [...itemTotals.values()].map((item) => `<tr><td><strong>${esc(item.name)}</strong><br><small class="muted">${esc(item.sku)}</small></td><td>${item.qty}</td><td class="num">${fmtINR(item.total)}</td></tr>`).join("");
+    detail = `<div class="table-wrap"><table><thead><tr><th>Item</th><th>Qty Sold</th><th class="num">Sales Value</th></tr></thead><tbody>${rows || `<tr><td colspan="3" class="party-empty">No item transactions for this party.</td></tr>`}</tbody></table></div>`;
+  } else {
+    const sortedBills = party.bills.slice().sort((a, b) => String(b.bill_date).localeCompare(String(a.bill_date)) || Number(b.id) - Number(a.id));
+    const rows = sortedBills.map((bill) => `<tr><td>${esc(formatBillDate(bill.bill_date))}</td><td><button class="party-invoice-link" onclick="openBillDetail(${bill.id})">${esc(bill.bill_number)}</button></td><td><span class="badge ${bill.payment_status === "PAID" ? "badge-paid" : bill.payment_status === "PARTIAL" ? "badge-partial" : "badge-unpaid"}">${bill.payment_status === "PARTIAL" ? "Partially Paid" : bill.payment_status}</span></td><td>${bill.delivery_status === "DELIVERED" ? "Delivered" : "Delivery pending"}</td><td class="num">${fmtINR(bill.grand_total)}</td><td class="num">${fmtINR(Number(bill.amount_received || 0))}</td><td class="num">${fmtINR(billOutstandingAmount(bill))}</td></tr>`).join("");
+    if (state.partyDetailTab === "ledger") {
+      let runningBalance = 0;
+      const ledgerRows = party.bills.slice().sort((a, b) => String(a.bill_date).localeCompare(String(b.bill_date)) || Number(a.id) - Number(b.id)).map((bill) => {
+        runningBalance += billOutstandingAmount(bill);
+        return `<tr><td>${esc(formatBillDate(bill.bill_date))}</td><td>Sales Invoice</td><td><button class="party-invoice-link" onclick="openBillDetail(${bill.id})">${esc(bill.bill_number)}</button></td><td>${esc(bill.payment_mode || "—")}</td><td class="num">${fmtINR(Number(bill.amount_received || 0))}</td><td class="num">${fmtINR(bill.grand_total)}</td><td class="num">${fmtINR(runningBalance)}</td><td>${esc(bill.due_date ? formatBillDate(bill.due_date) : "—")}</td></tr>`;
+      }).reverse().join("");
+      const totalSales = party.bills.reduce((sum, bill) => sum + Number(bill.grand_total || 0), 0);
+      const totalReceived = party.bills.reduce((sum, bill) => sum + Number(bill.amount_received || 0), 0);
+      const today = new Date();
+      today.setHours(0, 0, 0, 0);
+      const overdue = party.bills.filter((bill) => bill.due_date && new Date(`${bill.due_date}T00:00:00`) < today).reduce((sum, bill) => sum + billOutstandingAmount(bill), 0);
+      detail = `<div class="party-ledger-summary-grid"><div><span>Total Receivable</span><strong>${fmtINR(party.outstanding)}</strong></div><div><span>Overdue</span><strong>${fmtINR(overdue)}</strong></div><div><span>Total Sales</span><strong>${fmtINR(totalSales)}</strong></div><div><span>Total Received</span><strong>${fmtINR(totalReceived)}</strong></div></div><div class="party-report-toolbar"><span>Transactions · all dates</span><div><button class="btn btn-sm btn-outline" onclick="window.print()">Print PDF</button></div></div><div class="table-wrap"><table><thead><tr><th>Date</th><th>Voucher</th><th>Sr No</th><th>Payment Mode</th><th class="num">Credit</th><th class="num">Debit</th><th class="num">Balance</th><th>Due Date</th></tr></thead><tbody>${ledgerRows || `<tr><td colspan="8" class="party-empty">No ledger entries yet.</td></tr>`}</tbody></table></div>`;
+    } else {
+      detail = `<div class="table-wrap"><table><thead><tr><th>Date</th><th>Invoice Number</th><th>Payment</th><th>Delivery</th><th class="num">Amount</th><th class="num">Received</th><th class="num">Balance Due</th></tr></thead><tbody>${rows || `<tr><td colspan="7" class="party-empty">No transactions for this party yet.</td></tr>`}</tbody></table></div>`;
+    }
+  }
+  return `<div class="party-workspace">
+    <aside class="party-workspace-list"><div class="party-workspace-list-head"><button class="btn btn-sm btn-outline" onclick="state.partySelectedKey='';renderApp()">← All Parties</button><input type="search" placeholder="Search parties" value="${esc(state.partySearch)}" oninput="state.partySearch=this.value;renderApp()" /></div><div class="party-workspace-list-scroll">${listRows || `<div class="party-empty">No parties match this search.</div>`}</div></aside>
+    <section class="party-workspace-detail"><div class="party-detail-heading"><div><small>PARTY DETAILS</small><h2>${esc(party.name)}</h2><span>${esc(party.customer?.phone || party.client?.phone || "No phone number")}</span></div><div class="party-detail-actions"><div class="party-balance-chip"><small>OUTSTANDING</small><strong>${fmtINR(party.outstanding)}</strong></div><button class="btn btn-primary" onclick="createInvoiceForParty('${encodeURIComponent(party.key)}')">Create Sales Invoice</button></div></div>
+      <div class="party-detail-tabs">${tabs.map(([key, label]) => `<button class="${state.partyDetailTab === key ? "active" : ""}" onclick="setPartyDetailTab('${key}')">${label}</button>`).join("")}</div>${detail}</section>
+    </div>`;
+}
+
 function renderCustomers() {
-  const custRows = state.customers.map((c) => `<tr><td><strong>${esc(c.company_name || c.name)}</strong></td><td><span class="badge ${c.customer_type === "B2B" ? "badge-b2b" : "badge-b2c"}">${esc(c.customer_type)}</span></td><td>${esc(c.phone)}</td><td>${esc(c.gstin || "Non-GSTIN")}</td></tr>`).join("");
-  const clientRows = state.clients.map((cl) => `<tr><td><code>${esc(cl.username)}</code></td><td><strong>${esc(cl.company_name || cl.full_name)}</strong></td><td>${esc(cl.phone)}</td><td>${esc(cl.gstin || "-")}</td></tr>`).join("");
-  return `
-    <div class="topbar">
-      <h2>Customers &amp; Client Portal Logins</h2>
-      <div style="display:flex;gap:8px;">
-        <button class="btn btn-outline" onclick="openAddCustomerModal()">+ Add Customer</button>
-        <button class="btn btn-primary" onclick="openAddClientLoginModal()">+ Create Client Login</button>
-      </div>
-    </div>
-    <div class="card"><div class="card-header"><h3>Client Portal Accounts</h3></div><div class="table-wrap"><table><thead><tr><th>Username</th><th>Company / Name</th><th>Phone</th><th>GSTIN</th></tr></thead><tbody>${clientRows}</tbody></table></div></div>
-    <div class="card"><div class="card-header"><h3>Saved B2B &amp; B2C Customers</h3></div><div class="table-wrap"><table><thead><tr><th>Name</th><th>Type</th><th>Phone</th><th>GSTIN</th></tr></thead><tbody>${custRows || `<tr><td colspan="4" style="color:#64748b;">No saved customers yet.</td></tr>`}</tbody></table></div></div>`;
+  const parties = getPartyRegister();
+  const selected = parties.find((party) => party.key === state.partySelectedKey);
+  if (selected) return renderPartyWorkspace(parties, selected);
+  const query = state.partySearch.trim().toLocaleLowerCase();
+  const filtered = parties.filter((party) => {
+    const matchesSearch = !query || [party.name, party.customer?.phone, party.client?.phone, party.customer?.gstin, party.client?.gstin].join(" ").toLocaleLowerCase().includes(query);
+    const matchesFilter = state.partyFilter === "ALL" || (state.partyFilter === "TO_COLLECT" ? party.collectible > 0 : false);
+    return matchesSearch && matchesFilter;
+  });
+  const collectTotal = parties.reduce((sum, party) => sum + party.collectible, 0);
+  const rows = filtered.map((party) => `<tr class="party-row" onclick="openPartyWorkspace('${encodeURIComponent(party.key)}')"><td><strong>${esc(party.name)}</strong>${party.client ? `<br><small class="muted">Client portal enabled</small>` : ""}</td><td>${esc(party.customer?.customer_type || party.type)}</td><td>${esc(party.customer?.phone || party.client?.phone || "—")}</td><td>${party.client ? "Portal" : "Customer"}</td><td class="num">${fmtINR(party.outstanding)}</td></tr>`).join("");
+  const clientRows = state.clients.map((client) => `<tr><td><code>${esc(client.username)}</code></td><td><strong>${esc(client.company_name || client.full_name)}</strong></td><td>${esc(client.phone)}</td><td>${esc(client.gstin || "—")}</td><td>${client.is_active ? "Active" : "Inactive"}</td></tr>`).join("");
+  return `<div class="topbar"><h2>Parties</h2><div style="display:flex;gap:8px;"><button class="btn btn-outline" onclick="openAddClientLoginModal()">Client Portal Logins</button><button class="btn btn-primary" onclick="openAddCustomerModal()">+ Create Party</button></div></div>
+    <div class="party-summary-tabs"><button class="${state.partyFilter === "ALL" ? "active" : ""}" onclick="state.partyFilter='ALL';renderApp()"><span>All Parties</span><strong>${parties.length}</strong></button><button class="${state.partyFilter === "TO_COLLECT" ? "active" : ""}" onclick="state.partyFilter='TO_COLLECT';renderApp()"><span>To Collect</span><strong>${fmtINR(collectTotal)}</strong></button><button class="${state.partyFilter === "TO_PAY" ? "active" : ""}" onclick="state.partyFilter='TO_PAY';renderApp()"><span>To Pay</span><strong>${fmtINR(0)}</strong></button></div>
+    <div class="card party-register-card"><div class="party-register-tools"><label class="invoice-search"><span aria-hidden="true">⌕</span><input type="search" placeholder="Search party name, phone, GSTIN" value="${esc(state.partySearch)}" oninput="state.partySearch=this.value;renderApp()" /></label><button class="btn btn-outline" onclick="toast('Bulk party actions are planned for a later pass.')">Bulk Actions</button></div><div class="table-wrap"><table class="party-register-table"><thead><tr><th>Party Name</th><th>Category</th><th>Mobile Number</th><th>Party Type</th><th class="num">Balance</th></tr></thead><tbody>${rows || `<tr><td colspan="5" class="party-empty">No parties match this filter.</td></tr>`}</tbody></table></div></div>
+    <details class="card party-portal-accounts"><summary>Client portal accounts (${state.clients.length})</summary><div class="table-wrap"><table><thead><tr><th>Username</th><th>Company / Name</th><th>Phone</th><th>GSTIN</th><th>Status</th></tr></thead><tbody>${clientRows || `<tr><td colspan="5" class="party-empty">No client portal accounts yet.</td></tr>`}</tbody></table></div></details>`;
 }
 
 function openAddCustomerModal() {
@@ -2138,4 +2362,5 @@ async function init() {
 }
 
 window.addEventListener("hashchange", init);
+window.addEventListener("keydown", handleGlobalShortcut);
 init();
