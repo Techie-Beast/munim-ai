@@ -1,6 +1,6 @@
 {
-  "name": "VanyaBill — Billing, Inventory & Sync",
-  "short_name": "VanyaBill",
+  "name": "Billeez — Billing, Inventory & Sync",
+  "short_name": "Billeez",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",

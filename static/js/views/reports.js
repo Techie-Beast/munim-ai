@@ -115,10 +115,10 @@ export function renderReports() {
     tabContent = `
       <div class="card">
         <div class="card-header">
-          <h3>Sales &amp; GST Register (${(r?.bills || []).length} live bills${s.imported_sales_count ? ` · ${s.imported_sales_count} imported historical: ${fmtINR(s.imported_sales_total)}` : ""})</h3>
+          <h3>Sales &amp; GST Register (${(r?.bills || []).length} invoices${s.imported_sales_count ? ` · ${s.imported_sales_count} historical: ${fmtINR(s.imported_sales_total)}` : ""})</h3>
           <button class="btn btn-sm btn-outline" onclick="downloadReportCSV('csv')">Export Sales CSV</button>
         </div>
-        <div class="table-wrap"><table><thead><tr><th>Date</th><th>Invoice #</th><th>Type</th><th>Party</th><th class="num">GST</th><th class="num">Total</th><th class="num">Balance</th></tr></thead><tbody>${billRows || `<tr><td colspan="7" class="invoice-empty">No live sales bills in this period.</td></tr>`}</tbody></table></div>
+        <div class="table-wrap"><table><thead><tr><th>Date</th><th>Invoice #</th><th>Type</th><th>Party</th><th class="num">GST</th><th class="num">Total</th><th class="num">Balance</th></tr></thead><tbody>${billRows || `<tr><td colspan="7" class="invoice-empty">No sales invoices in this period.</td></tr>`}</tbody></table></div>
       </div>
       <div class="card">
         <div class="card-header"><h3>Stock Movement Summary</h3></div>
@@ -132,7 +132,7 @@ export function renderReports() {
       <a class="btn btn-outline" href="/api/reports?period=${esc(r?.period || "monthly")}&start_date=${esc(r?.start_date || "")}&end_date=${esc(r?.end_date || "")}&export=csv" onclick="event.preventDefault();downloadReportCSV('csv')">Export Sales CSV</a>
     </div>
     <div class="tabs">
-      ${[["weekly", "Weekly"], ["monthly", "Monthly"], ["quarterly", "Quarterly"], ["half_yearly", "Half-Yearly"], ["yearly", "Yearly"]]
+      ${[["weekly", "Weekly"], ["monthly", "Monthly"], ["quarterly", "Quarterly"], ["half_yearly", "Half-Yearly"], ["yearly", "Yearly"], ["all", "All Time"]]
         .map(([k, lbl]) => `<button class="tab-btn ${r?.period === k ? "active" : ""}" onclick="fetchReport('${k}')">${lbl}</button>`)
         .join("")}
     </div>
@@ -164,7 +164,7 @@ export async function downloadReportCSV(exportKind = "csv") {
   const blob = await res.blob();
   const a = document.createElement("a");
   a.href = URL.createObjectURL(blob);
-  a.download = `vanyabill_${exportKind}_${r.start_date}_to_${r.end_date}.csv`;
+  a.download = `billeez_${exportKind}_${r.start_date}_to_${r.end_date}.csv`;
   a.click();
 }
 

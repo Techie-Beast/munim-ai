@@ -16,6 +16,8 @@ STATIC_DIR = BASE_DIR / "static"
 PORT = int(os.environ.get("VANYABILL_PORT", "8080"))
 HOST = os.environ.get("VANYABILL_HOST", "127.0.0.1")
 
+USER_ROLES = ("admin", "manager", "biller", "ca", "accountant", "client")
+
 STOCK_LEDGER_TYPES = (
     "ADD",
     "SALE",
@@ -87,9 +89,66 @@ def _migrate_stock_ledger_check(conn: sqlite3.Connection) -> None:
         conn.execute("PRAGMA foreign_keys=ON;")
 
 
+def _migrate_users_rbac(conn: sqlite3.Connection) -> None:
+    row = conn.execute(
+        "SELECT sql FROM sqlite_master WHERE type='table' AND name='users'"
+    ).fetchone()
+    if not row:
+        return
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(users)").fetchall()}
+    sql_text = row["sql"] or ""
+    if "'manager'" in sql_text and "permissions_json" in cols and "created_by_user_id" in cols:
+        return
+    allowed_roles = ", ".join(f"'{r}'" for r in USER_ROLES)
+    perm_expr = "permissions_json" if "permissions_json" in cols else "''"
+    created_by_expr = "created_by_user_id" if "created_by_user_id" in cols else "NULL"
+    conn.execute("PRAGMA foreign_keys=OFF;")
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute(
+            f"""CREATE TABLE users_new (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                username TEXT UNIQUE NOT NULL,
+                password_hash TEXT NOT NULL,
+                role TEXT NOT NULL CHECK(role IN ({allowed_roles})),
+                full_name TEXT NOT NULL,
+                company_name TEXT DEFAULT '',
+                phone TEXT DEFAULT '',
+                email TEXT DEFAULT '',
+                address TEXT DEFAULT '',
+                gstin TEXT DEFAULT '',
+                permissions_json TEXT NOT NULL DEFAULT '',
+                created_by_user_id INTEGER,
+                is_active INTEGER DEFAULT 1,
+                created_at TEXT NOT NULL
+            )"""
+        )
+        conn.execute(
+            f"""INSERT INTO users_new(
+                    id, username, password_hash, role, full_name, company_name,
+                    phone, email, address, gstin, permissions_json, created_by_user_id,
+                    is_active, created_at
+                )
+                SELECT id, username, password_hash, role, full_name, company_name,
+                       phone, email, address, gstin, {perm_expr}, {created_by_expr},
+                       is_active, created_at
+                FROM users"""
+        )
+        conn.execute("DROP TABLE users")
+        conn.execute("ALTER TABLE users_new RENAME TO users")
+        conn.execute("COMMIT")
+    except Exception:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
+        raise
+    finally:
+        conn.execute("PRAGMA foreign_keys=ON;")
+
+
 def init_db() -> None:
     conn = get_db()
     allowed_sql = ", ".join(f"'{t}'" for t in STOCK_LEDGER_TYPES)
+    allowed_roles = ", ".join(f"'{r}'" for r in USER_ROLES)
     try:
         conn.executescript(
             f"""
@@ -102,13 +161,15 @@ def init_db() -> None:
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 username TEXT UNIQUE NOT NULL,
                 password_hash TEXT NOT NULL,
-                role TEXT NOT NULL CHECK(role IN ('admin', 'client')),
+                role TEXT NOT NULL CHECK(role IN ({allowed_roles})),
                 full_name TEXT NOT NULL,
                 company_name TEXT DEFAULT '',
                 phone TEXT DEFAULT '',
                 email TEXT DEFAULT '',
                 address TEXT DEFAULT '',
                 gstin TEXT DEFAULT '',
+                permissions_json TEXT NOT NULL DEFAULT '',
+                created_by_user_id INTEGER,
                 is_active INTEGER DEFAULT 1,
                 created_at TEXT NOT NULL
             );
@@ -191,10 +252,15 @@ def init_db() -> None:
                 delivery_cost REAL NOT NULL DEFAULT 0,
                 label_printing_cost REAL NOT NULL DEFAULT 0,
                 discount_amount REAL NOT NULL DEFAULT 0,
+                additional_charges REAL NOT NULL DEFAULT 0,
+                round_off REAL NOT NULL DEFAULT 0,
                 grand_total REAL NOT NULL DEFAULT 0,
                 payment_status TEXT NOT NULL DEFAULT 'UNPAID' CHECK(payment_status IN ('PAID', 'PARTIAL', 'UNPAID')),
                 amount_received REAL NOT NULL DEFAULT 0,
                 payment_mode TEXT DEFAULT 'Cash',
+                status TEXT NOT NULL DEFAULT 'ACTIVE' CHECK(status IN ('ACTIVE', 'CANCELLED')),
+                is_historical INTEGER NOT NULL DEFAULT 0,
+                source_summary_id INTEGER,
                 delivery_status TEXT NOT NULL DEFAULT 'PENDING' CHECK(delivery_status IN ('PENDING', 'OUT_FOR_DELIVERY', 'DELIVERED')),
                 delivery_otp TEXT NOT NULL,
                 delivery_confirmation_method TEXT DEFAULT '',
@@ -441,6 +507,7 @@ def init_db() -> None:
 
         # Safe column & constraint migrations for existing local DBs
         _migrate_stock_ledger_check(conn)
+        _migrate_users_rbac(conn)
 
         bill_cols = {r[1] for r in conn.execute("PRAGMA table_info(bills)").fetchall()}
         if "previous_balance" not in bill_cols:
@@ -451,6 +518,16 @@ def init_db() -> None:
             conn.execute("ALTER TABLE bills ADD COLUMN due_date TEXT DEFAULT ''")
         if "amount_received" not in bill_cols:
             conn.execute("ALTER TABLE bills ADD COLUMN amount_received REAL NOT NULL DEFAULT 0")
+        if "additional_charges" not in bill_cols:
+            conn.execute("ALTER TABLE bills ADD COLUMN additional_charges REAL NOT NULL DEFAULT 0")
+        if "round_off" not in bill_cols:
+            conn.execute("ALTER TABLE bills ADD COLUMN round_off REAL NOT NULL DEFAULT 0")
+        if "status" not in bill_cols:
+            conn.execute("ALTER TABLE bills ADD COLUMN status TEXT NOT NULL DEFAULT 'ACTIVE'")
+        if "is_historical" not in bill_cols:
+            conn.execute("ALTER TABLE bills ADD COLUMN is_historical INTEGER NOT NULL DEFAULT 0")
+        if "source_summary_id" not in bill_cols:
+            conn.execute("ALTER TABLE bills ADD COLUMN source_summary_id INTEGER")
 
         cust_cols = {r[1] for r in conn.execute("PRAGMA table_info(customers)").fetchall()}
         if "party_role" not in cust_cols:
@@ -484,6 +561,7 @@ def init_db() -> None:
             "upi_id": "8510802777@hdfcbank",
             "terms_conditions": "1. Goods once sold will not be taken back or exchanged\n2. All disputes are subject to Faridabad jurisdiction only",
             "invoice_prefix": "VT/IN/26-27/",
+            "default_due_days": "7",
             "invoice_seq": "1",
             "purchase_seq": "1",
             "payout_seq": "1",

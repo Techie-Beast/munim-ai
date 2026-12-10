@@ -11,7 +11,7 @@ from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from vanyabill import routes_ai, routes_inventory, routes_parties, routes_purchases, routes_reports, routes_sales, routes_sync
-from vanyabill.auth import get_current_user, hash_password, require_auth, verify_password
+from vanyabill.auth import get_current_user, hash_password, normalize_phone, require_auth, resolve_permissions, verify_password
 from vanyabill.db import DB_PATH, HOST, PORT, STATIC_DIR, get_db, init_db, now_iso
 
 MIME_OVERRIDES = {
@@ -139,16 +139,27 @@ class VanyaBillHandler(BaseHTTPRequestHandler):
             body = self.read_json()
 
             if path == "/api/auth/login":
-                username = (body.get("username") or "").strip()
+                identifier = (body.get("identifier") or body.get("username") or body.get("phone") or "").strip()
                 password = body.get("password") or ""
-                row = conn.execute("SELECT * FROM users WHERE username = ? AND is_active = 1", (username,)).fetchone()
+                if not identifier or not password:
+                    self.send_json({"error": "Phone/username and password are required"}, 400)
+                    return
+                row = conn.execute("SELECT * FROM users WHERE username = ? AND is_active = 1", (identifier,)).fetchone()
+                if not row:
+                    norm_phone = normalize_phone(identifier)
+                    if len(norm_phone) >= 7:
+                        for candidate in conn.execute("SELECT * FROM users WHERE is_active = 1 AND phone != ''").fetchall():
+                            if normalize_phone(candidate["phone"]) == norm_phone:
+                                row = candidate
+                                break
                 if not row or not verify_password(password, row["password_hash"]):
-                    self.send_json({"error": "Invalid username or password"}, 401)
+                    self.send_json({"error": "Invalid phone/username or password"}, 401)
                     return
                 token = secrets.token_urlsafe(32)
                 exp = (datetime.now() + timedelta(days=7)).strftime("%Y-%m-%d %H:%M:%S")
                 conn.execute("INSERT INTO sessions(token, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)", (token, row["id"], now_iso(), exp))
                 user_dict = {k: row[k] for k in ("id", "username", "role", "full_name", "company_name", "phone", "email", "address", "gstin")}
+                user_dict["permissions"] = resolve_permissions(row["role"], row["permissions_json"])
                 self.send_json({"token": token, "user": user_dict})
                 return
 
@@ -182,24 +193,19 @@ class VanyaBillHandler(BaseHTTPRequestHandler):
 
             if routes_inventory.handle_client_post(self, conn, user, path, body):
                 return
-
-            if user["role"] != "admin":
-                self.send_json({"error": "Admin access required"}, 403)
+            if routes_reports.handle_post(self, conn, user, path, body):
                 return
-
-            if routes_reports.handle_post(self, conn, path, body):
+            if routes_inventory.handle_admin_post(self, conn, user, path, body):
                 return
-            if routes_inventory.handle_admin_post(self, conn, path, body):
+            if routes_parties.handle_post(self, conn, user, path, body):
                 return
-            if routes_parties.handle_post(self, conn, path, body):
+            if routes_purchases.handle_post(self, conn, user, path, body):
                 return
-            if routes_purchases.handle_post(self, conn, path, body):
+            if routes_ai.handle_post(self, conn, user, path, body):
                 return
-            if routes_ai.handle_post(self, conn, path, body):
+            if routes_sync.handle_post(self, conn, user, path, body):
                 return
-            if routes_sync.handle_post(self, conn, path, body):
-                return
-            if routes_sales.handle_post(self, conn, path, body):
+            if routes_sales.handle_post(self, conn, user, path, body):
                 return
 
             self.send_json({"error": "Endpoint not found"}, 404)
@@ -213,18 +219,18 @@ class VanyaBillHandler(BaseHTTPRequestHandler):
         path = parsed.path
         conn = get_db()
         try:
-            user = require_auth(self, conn, role="admin")
+            user = require_auth(self, conn)
             if not user:
                 return
             body = self.read_json()
 
-            if routes_inventory.handle_put(self, conn, path, body):
+            if routes_inventory.handle_put(self, conn, user, path, body):
                 return
-            if routes_parties.handle_put(self, conn, path, body):
+            if routes_parties.handle_put(self, conn, user, path, body):
                 return
-            if routes_purchases.handle_put(self, conn, path, body):
+            if routes_purchases.handle_put(self, conn, user, path, body):
                 return
-            if routes_sales.handle_put(self, conn, path, body):
+            if routes_sales.handle_put(self, conn, user, path, body):
                 return
 
             self.send_json({"error": "Endpoint not found"}, 404)
@@ -236,10 +242,10 @@ class VanyaBillHandler(BaseHTTPRequestHandler):
         path = parsed.path
         conn = get_db()
         try:
-            user = require_auth(self, conn, role="admin")
+            user = require_auth(self, conn)
             if not user:
                 return
-            if routes_purchases.handle_delete(self, conn, path):
+            if routes_purchases.handle_delete(self, conn, user, path):
                 return
             self.send_json({"error": "Endpoint not found"}, 404)
         finally:
@@ -249,10 +255,10 @@ class VanyaBillHandler(BaseHTTPRequestHandler):
 def run_server() -> None:
     init_db()
     server = ThreadingHTTPServer((HOST, PORT), VanyaBillHandler)
-    print(f"VanyaBill running locally at http://{HOST}:{PORT}")
+    print(f"Billeez running locally at http://{HOST}:{PORT}")
     print(f"Local database: {DB_PATH}")
     try:
         server.serve_forever()
     except KeyboardInterrupt:
-        print("\nShutting down VanyaBill...")
+        print("\nShutting down Billeez...")
         server.server_close()

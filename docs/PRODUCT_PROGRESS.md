@@ -1,6 +1,6 @@
-# VanyaBill product replication progress
+# Billeez product replication progress
 
-Updated: 2026-12-09 (Asia/Kolkata)
+Updated: 2026-12-10 (Asia/Kolkata)
 
 ## Working agreement
 
@@ -155,6 +155,13 @@ The user enabled paid access and authorized continued read-only inspection. Seve
 - Expanded Reports (`vanyabill/routes_reports.py`, `static/js/views/reports.js`) with `Sales & GST`, `Purchases & Expenses`, `Stock Summary`, and `Party Outstanding` tabs plus CSV exports for Sales, Purchases, and Expenses.
 - Added `POST /api/auth/change-password` and Account Security card in Settings (`static/js/views/settings.js`), plus mobile/tablet responsive polish in `static/styles.css`.
 - Verified `py_compile`, `node --check`, `tests/test_app.py`, and full HTTP smoke checks against `data/vanyabill.db` (786 sales invoices, 136 customers, 33 products). Phase 1 is complete and ready for daily personal use on Mac and iPhone/Android (via Tailscale HTTPS PWA).
+
+## Phase 2 completed (2026-12-10) — UX Parity, Multi-Role RBAC & Full Archive Promotion
+
+- Promoted all 786 imported sales invoices into first-class `bills`/`bill_items` (`delivery_status = 'DELIVERED'`, local Billeez `public_token` URLs) via `scripts/promote_imported_invoices.py`, eliminating external `mybillbook.in` links and including all invoices across Dashboard `To Collect` / `Total Collected`, SVG charts, date filters (`All Dates` default), and Reports.
+- Added phone/username login, removed demo account boxes from Login UI, added `manager`, `biller`, `ca`, `accountant` roles with configurable per-user module permissions in Settings (`Manage Users & Roles`), and gated AI Bill Scan (`403` + disabled UI + Dashboard Add-On card) when `gemini_api_key` is unconfigured.
+- Added `+7 days` configurable default due date & payment terms selector, searchable Party combobox, Auto Round Off, `Duplicate` & `Cancel Invoice`, inline Client Portal toggle per Party row, total/filtered counts, Business Overview hide/show toggle, offline SVG charts, and iPhone notch `env(safe-area-inset-top)` safe-area styling.
+- Rebranded product shell & PWA manifest to **Billeez**. Super Admin & subscription SaaS portal remains planned for Phase 3.
 
 See [`IMPLEMENTATION_PLAN.md`](./IMPLEMENTATION_PLAN.md), [`AI_HANDOFF.md`](./AI_HANDOFF.md), and [`FUTURE_REWRITE_ARCHITECTURE.md`](./FUTURE_REWRITE_ARCHITECTURE.md) for full details.
 

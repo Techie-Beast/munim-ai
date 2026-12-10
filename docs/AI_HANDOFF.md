@@ -1,7 +1,7 @@
-# VanyaBill — AI Engineering Handoff & Architecture Guide
+# Billeez — AI Engineering Handoff & Architecture Guide
 
-Last Updated: 2026-12-09 (Asia/Kolkata)
-Active Branch: `codex/sales-invoice-flow`
+Last Updated: 2026-12-10 (Asia/Kolkata)
+Active Branch: `codex/phase2-ux-rbac`
 
 > **Purpose:** This living document gives any AI assistant or developer the exact current state, file map, database schema, run/test commands, known bugs, and next tasks so work can continue seamlessly across tools.
 
@@ -24,11 +24,11 @@ Active Branch: `codex/sales-invoice-flow`
 |---|---|---|
 | `app.py` | Thin CLI entrypoint & compatibility exports | Re-exports `vanyabill.*` for `start_mac.sh`, `tests/`, `scripts/` |
 | `vanyabill/db.py` | SQLite connection, schema, safe migrations, serial generators | Includes `stock_ledger` `CHECK` constraint migration & `next_invoice_number` |
-| `vanyabill/auth.py` | PBKDF2 password hashing & bearer session validation | `hash_password`, `verify_password`, `require_auth` |
+| `vanyabill/auth.py` | PBKDF2 hashing, phone normalization, role presets (`admin`, `manager`, `biller`, `ca`, `accountant`, `client`), & `authorize`/`require_permission` | Supports Phone/Username login + per-user custom permissions |
 | `vanyabill/pdf_extract.py` | Zero-dependency pure-Python PDF layout extractor (with `pdftotext` fallback) | Handles PDF 1.5 `/ObjStm` + `/ToUnicode` CMaps |
-| `vanyabill/routes_sales.py` | `/api/bills`, `/api/quotations`, `/api/public/...` | Unified invoice numbering (`VT/IN/26-27/...`) + GSTIN/toggle B2B/B2C classification |
+| `vanyabill/routes_sales.py` | `/api/bills`, `/api/bills/<id>/{duplicate,cancel}`, `/api/quotations`, `/api/public/...` | Unified numbering, `+7 days` default due date, GSTIN/toggle B2B/B2C, Billeez public links |
 | `vanyabill/routes_inventory.py` | `/api/products`, `/api/stock-ledger`, `/api/orders` | Stock reservation, accept/reject client orders, manual stock adjustments |
-| `vanyabill/routes_parties.py` | `/api/customers`, `/api/clients` | Supports `party_role` (`CUSTOMER`, `SUPPLIER`, `BOTH`) and `PUT /api/customers/<id>` |
+| `vanyabill/routes_parties.py` | `/api/customers`, `/api/clients`, `/api/parties/<id>/portal-toggle`, `/api/users` | Party roles, inline Client Portal toggle, and Staff RBAC CRUD |
 | `vanyabill/routes_purchases.py` | `/api/purchases`, `/api/payments-out`, `/api/expenses` | Stock-adding purchases, transactional edits (`PURCHASE_EDIT`), Payment Out, GST expenses |
 | `vanyabill/routes_ai.py` | `/api/ai/scan-bill` | Gemini API (`gemini-2.5-flash`) PDF/photo extraction with local PDF fallback (5 MB limit) |
 | `vanyabill/routes_sync.py` | `/api/sync/snapshot`, `/api/sync/push`, `/api/sync/logs` | Offline-first two-way sync, `MOB-xxx` number assignment, Mac-wins conflict log |
@@ -52,12 +52,12 @@ Active Branch: `codex/sales-invoice-flow`
 
 ## 3. Current Database State (`data/vanyabill.db`)
 
-- `imported_sales_summaries`: **786** sales records
-- `imported_sales_invoice_details`: **786/786** parsed invoice PDFs (`0` missing, `0` empty item lists)
+- `bills`: **786** historical sales invoices promoted via `scripts/promote_imported_invoices.py` (`delivery_status = 'DELIVERED'`, `is_historical = 1`, with Billeez public links and `+7 days` fallback due dates)
+- `bill_items`: **1,225** line items linked to promoted historical bills
+- `imported_sales_summaries` & `imported_sales_invoice_details`: **786** archived source records
 - `customers`: **136** unique buyers extracted from imported invoices
 - `products`: **33** unique products extracted with HSN, unit, GST%, and latest selling price (`stock_qty = 0` ready for opening stock / purchases)
-- `bills`, `client_orders`, `stock_ledger`: **0** (demo bills/orders cleared for go-live)
-- `users`: 2 seeded accounts (`admin`, `client1`)
+- `users`: default seeded accounts (`admin`, `client1`) + Admin-created multi-role staff (`manager`, `biller`, `ca`, `accountant`)
 
 ---
 
@@ -94,5 +94,15 @@ Active Branch: `codex/sales-invoice-flow`
 2. Added `POST /api/auth/change-password` (`vanyabill/server.py`) and an Account Security password-change card + Phone Sync guide link in `static/js/views/settings.js`.
 3. Polished mobile/tablet responsiveness in `static/styles.css` (modal sizing, single-column mobile forms, touch table scrolling).
 4. Verified all syntax checks, `tests/test_app.py`, and full live smoke test against `data/vanyabill.db`. Phase 1 Personal-Use Launch is ready!
+
+---
+
+## 8. Completed in Phase 2 (`codex/phase2-ux-rbac`, 2026-12-10)
+
+1. **Multi-Role RBAC & Phone Number Login:** Added `manager`, `biller`, `ca`, `accountant` roles alongside `admin` and `client`, normalized phone-number/username login in `POST /api/auth/login`, per-user custom permissions (`permissions_json`), `Manage Users & Roles` UI in `Settings`, and removed quick demo credentials from Login UI.
+2. **Gemini API Key Gating:** When `gemini_api_key` is empty, `POST /api/ai/scan-bill` returns `403`, scan controls are disabled in Sales/Purchases/Expenses, and Dashboard promotes **AI Smart Bill Scan** as an Add-On card.
+3. **Promoted Historical Invoices:** Added idempotent `scripts/promote_imported_invoices.py`, promoting all 786 imported myBillBook invoices + 1,225 line items into first-class `bills`/`bill_items` rows (`delivery_status = 'DELIVERED'`, Billeez `public_token`), removing external `mybillbook.in` links and including all historical invoices in Dashboard `To Collect`, `Total Collected`, Charts, Reports, and `All Dates` filtering.
+4. **Billeez Rebrand & myBillBook UX Parity:** Rebranded UI shell, PWA manifest, and Service Worker (`billeez-shell-v2`); added `default_due_days = 7` credit terms selector, searchable Party combobox, Auto Round Off, `Duplicate` & `Cancel Invoice` endpoints, inline **Client Portal** toggle in Parties, total/filtered counts across views, Business Overview privacy eye toggle + offline SVG charts (**Sales vs. Purchases & Expenses**, **Collection Health**), mobile item cards, and iPhone notch `env(safe-area-inset-top)` padding.
+5. **Next / Deferred:** Super Admin & Commercial Subscription SaaS portal (sales team lead tracking, per-tenant key provisioning, subscription billing) scheduled for Phase 3.
 
 See [`IMPLEMENTATION_PLAN.md`](./IMPLEMENTATION_PLAN.md) and [`FUTURE_REWRITE_ARCHITECTURE.md`](./FUTURE_REWRITE_ARCHITECTURE.md) for full details.

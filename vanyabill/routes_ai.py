@@ -15,6 +15,8 @@ from pathlib import Path
 
 from vanyabill.pdf_extract import extract_pdf_text
 
+from vanyabill.auth import authorize
+
 MAX_UPLOAD_BYTES = 5 * 1024 * 1024
 ALLOWED_MIMES = {"application/pdf", "image/jpeg", "image/jpg", "image/png", "image/webp"}
 
@@ -122,9 +124,18 @@ def _parse_local_pdf_fallback(raw_bytes: bytes, mode: str) -> dict:
     }
 
 
-def handle_post(handler, conn: sqlite3.Connection, path: str, body: dict) -> bool:
+def handle_post(handler, conn: sqlite3.Connection, user: dict, path: str, body: dict) -> bool:
     if path != "/api/ai/scan-bill":
         return False
+
+    if not authorize(handler, user, "ai_scan"):
+        return True
+
+    key_row = conn.execute("SELECT value FROM settings WHERE key = 'gemini_api_key'").fetchone()
+    api_key = ((key_row["value"] if key_row else "") or "").strip()
+    if not api_key:
+        handler.send_json({"error": "AI Bill Scan is disabled until a Gemini API key is configured for this business."}, 403)
+        return True
 
     data_b64 = (body.get("data_base64") or "").strip()
     if "," in data_b64 and data_b64.startswith("data:"):
@@ -156,9 +167,6 @@ def handle_post(handler, conn: sqlite3.Connection, path: str, body: dict) -> boo
     mode = (body.get("mode") or "purchase").strip().lower()
     if mode not in ("purchase", "expense", "sales"):
         mode = "purchase"
-
-    key_row = conn.execute("SELECT value FROM settings WHERE key = 'gemini_api_key'").fetchone()
-    api_key = ((key_row["value"] if key_row else "") or os.environ.get("GEMINI_API_KEY") or "").strip()
 
     gemini_error = ""
     if api_key:

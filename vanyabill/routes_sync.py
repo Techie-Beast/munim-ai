@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import sqlite3
 
+from vanyabill.auth import authorize
 from vanyabill.db import now_iso, rows_to_list
 from vanyabill.routes_purchases import create_expense_in_tx, create_purchase_in_tx
 from vanyabill.routes_sales import create_bill_in_tx
@@ -11,8 +12,7 @@ from vanyabill.routes_sales import create_bill_in_tx
 
 def handle_get(handler, conn: sqlite3.Connection, user: dict, path: str) -> bool:
     if path == "/api/sync/snapshot":
-        if user["role"] != "admin":
-            handler.send_json({"error": "Admin access required"}, 403)
+        if not authorize(handler, user, "dashboard", "sales", "view_sales", "parties", "inventory"):
             return True
         products = rows_to_list(
             conn.execute("SELECT *, (stock_qty - reserved_qty) AS available_qty FROM products WHERE is_active = 1 ORDER BY id DESC").fetchall()
@@ -42,8 +42,7 @@ def handle_get(handler, conn: sqlite3.Connection, user: dict, path: str) -> bool
         return True
 
     if path == "/api/sync/logs":
-        if user["role"] != "admin":
-            handler.send_json({"error": "Admin access required"}, 403)
+        if not authorize(handler, user, "sales", "purchases", "expenses", "settings"):
             return True
         logs = rows_to_list(conn.execute("SELECT * FROM sync_log ORDER BY id DESC LIMIT 100").fetchall())
         handler.send_json({"logs": logs})
@@ -69,9 +68,11 @@ def _record_sync_log(
     )
 
 
-def handle_post(handler, conn: sqlite3.Connection, path: str, body: dict) -> bool:
+def handle_post(handler, conn: sqlite3.Connection, user: dict, path: str, body: dict) -> bool:
     if path != "/api/sync/push":
         return False
+    if not authorize(handler, user, "sales", "purchases", "expenses"):
+        return True
 
     device_id = (body.get("device_id") or "mobile").strip()[:64]
     operations = body.get("operations") or []

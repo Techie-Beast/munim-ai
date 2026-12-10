@@ -5,8 +5,23 @@ from __future__ import annotations
 import json
 import secrets
 import sqlite3
+from collections import defaultdict
+from datetime import datetime, timedelta
 
+from vanyabill.auth import authorize
 from vanyabill.db import next_invoice_number, next_serial, now_iso, row_to_dict, rows_to_list, today_str
+
+
+def _default_due_date(conn: sqlite3.Connection, bill_date: str, provided_due: str | None = "") -> str:
+    due = (provided_due or "").strip()
+    if due:
+        return due
+    row = conn.execute("SELECT value FROM settings WHERE key = 'default_due_days'").fetchone()
+    days = int(row["value"]) if row and str(row["value"]).strip().isdigit() else 7
+    try:
+        return (datetime.strptime(bill_date, "%Y-%m-%d") + timedelta(days=days)).strftime("%Y-%m-%d")
+    except ValueError:
+        return ""
 
 
 def resolve_bill_type(body: dict) -> str:
@@ -81,17 +96,27 @@ def create_bill_in_tx(conn: sqlite3.Connection, body: dict) -> tuple[int, str, s
 
     deliv = float(body.get("delivery_cost") or 0)
     label_cost = float(body.get("label_printing_cost") or 0)
+    additional = float(body.get("additional_charges") or 0)
     discount = float(body.get("discount_amount") or 0)
     igst = round(gst_total, 2) if is_interstate else 0.0
     cgst = round(gst_total / 2.0, 2) if not is_interstate else 0.0
     sgst = round(gst_total - cgst, 2) if not is_interstate else 0.0
-    grand = round(subtotal + gst_total + deliv + label_cost - discount, 2)
+    raw_grand = round(subtotal + gst_total + deliv + label_cost + additional - discount, 2)
+    if body.get("auto_round_off"):
+        round_off = round(round(raw_grand) - raw_grand, 2)
+    else:
+        round_off = round(float(body.get("round_off") or 0), 2)
+    grand = round(raw_grand + round_off, 2)
     if body.get("previous_balance") is not None:
         prev_bal = round(float(body.get("previous_balance") or 0), 2)
     else:
         prev_bal = round(
             conn.execute(
-                "SELECT COALESCE(SUM(MAX(0, grand_total - amount_received)), 0) FROM bills WHERE LOWER(customer_name) = LOWER(?) AND payment_status != 'PAID'",
+                """SELECT COALESCE(SUM(MAX(0, grand_total - amount_received)), 0)
+                   FROM bills
+                   WHERE LOWER(customer_name) = LOWER(?)
+                     AND payment_status != 'PAID'
+                     AND COALESCE(status, 'ACTIVE') != 'CANCELLED'""",
                 (cname,),
             ).fetchone()[0],
             2,
@@ -109,9 +134,12 @@ def create_bill_in_tx(conn: sqlite3.Connection, body: dict) -> tuple[int, str, s
         p_stat = "UNPAID"
     tot_bal = round(prev_bal + max(0, grand - amount_received), 2)
 
+    bill_date = body.get("bill_date") or today_str()
+    due_date = _default_due_date(conn, bill_date, body.get("due_date"))
+
     cur = conn.execute(
-        """INSERT INTO bills(bill_number, bill_type, customer_id, customer_name, customer_phone, customer_email, customer_address, customer_gstin, customer_state, bill_date, due_date, subtotal, gst_total, cgst_total, sgst_total, igst_total, delivery_cost, label_printing_cost, discount_amount, grand_total, previous_balance, total_balance, payment_status, amount_received, payment_mode, delivery_status, delivery_otp, notes, public_token, order_id, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', ?, ?, ?, ?, ?)""",
+        """INSERT INTO bills(bill_number, bill_type, customer_id, customer_name, customer_phone, customer_email, customer_address, customer_gstin, customer_state, bill_date, due_date, subtotal, gst_total, cgst_total, sgst_total, igst_total, delivery_cost, label_printing_cost, discount_amount, additional_charges, round_off, grand_total, previous_balance, total_balance, payment_status, amount_received, payment_mode, status, is_historical, delivery_status, delivery_otp, notes, public_token, order_id, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ACTIVE', 0, 'PENDING', ?, ?, ?, ?, ?)""",
         (
             bill_num,
             bill_type,
@@ -122,8 +150,8 @@ def create_bill_in_tx(conn: sqlite3.Connection, body: dict) -> tuple[int, str, s
             body.get("customer_address") or "",
             body.get("customer_gstin") or "",
             c_state,
-            body.get("bill_date") or today_str(),
-            body.get("due_date") or "",
+            bill_date,
+            due_date,
             round(subtotal, 2),
             round(gst_total, 2),
             cgst,
@@ -132,6 +160,8 @@ def create_bill_in_tx(conn: sqlite3.Connection, body: dict) -> tuple[int, str, s
             round(deliv, 2),
             round(label_cost, 2),
             round(discount, 2),
+            round(additional, 2),
+            round_off,
             grand,
             prev_bal,
             tot_bal,
@@ -177,6 +207,7 @@ def handle_public_get(handler, conn: sqlite3.Connection, path: str) -> bool:
         bill.pop("delivery_otp", None)
         bill["items"] = rows_to_list(conn.execute("SELECT * FROM bill_items WHERE bill_id = ?", (bill["id"],)).fetchall())
         settings = {r["key"]: r["value"] for r in conn.execute("SELECT key, value FROM settings").fetchall()}
+        settings.pop("gemini_api_key", None)
         handler.send_json({"bill": bill, "business": settings})
         return True
 
@@ -188,6 +219,7 @@ def handle_public_get(handler, conn: sqlite3.Connection, path: str) -> bool:
             return True
         quote["items"] = rows_to_list(conn.execute("SELECT * FROM quotation_items WHERE quotation_id = ?", (quote["id"],)).fetchall())
         settings = {r["key"]: r["value"] for r in conn.execute("SELECT key, value FROM settings").fetchall()}
+        settings.pop("gemini_api_key", None)
         handler.send_json({"quotation": quote, "business": settings})
         return True
 
@@ -230,81 +262,203 @@ def handle_public_post(handler, conn: sqlite3.Connection, path: str) -> bool:
 
 def handle_get(handler, conn: sqlite3.Connection, user: dict, path: str, qs: dict) -> bool:
     if path == "/api/bills":
-        if user["role"] != "admin":
-            handler.send_json({"error": "Admin access required"}, 403)
+        if not authorize(handler, user, "view_sales"):
             return True
         btype = qs.get("type", [""])[0]
         if btype in ("B2B", "B2C"):
-            rows = conn.execute("SELECT * FROM bills WHERE bill_type = ? ORDER BY id DESC", (btype,)).fetchall()
+            rows = conn.execute(
+                "SELECT * FROM bills WHERE bill_type = ? ORDER BY bill_date DESC, id DESC",
+                (btype,),
+            ).fetchall()
         else:
-            rows = conn.execute("SELECT * FROM bills ORDER BY id DESC").fetchall()
+            rows = conn.execute("SELECT * FROM bills ORDER BY bill_date DESC, id DESC").fetchall()
         bills = rows_to_list(rows)
+        items_by_bill: dict[int, list[dict]] = defaultdict(list)
+        for item_row in conn.execute("SELECT * FROM bill_items ORDER BY id").fetchall():
+            item_dict = dict(item_row)
+            items_by_bill[item_dict["bill_id"]].append(item_dict)
         for b in bills:
-            b["items"] = rows_to_list(conn.execute("SELECT * FROM bill_items WHERE bill_id = ?", (b["id"],)).fetchall())
+            b["items"] = items_by_bill.get(b["id"], [])
 
-        imported = conn.execute("SELECT * FROM imported_sales_summaries ORDER BY invoice_date DESC, invoice_number DESC").fetchall()
-        detail_map = {
-            r["summary_id"]: r["details_json"]
-            for r in conn.execute("SELECT summary_id, details_json FROM imported_sales_invoice_details").fetchall()
-        }
-        for row in imported:
-            amount = round(float(row["amount"] or 0), 2)
-            remaining = round(max(0, float(row["remaining_amount"] or 0)), 2)
-            received = round(max(0, amount - remaining), 2)
-            status = "PAID" if row["invoice_status"].strip().lower() == "paid" else ("PARTIAL" if received > 0 else "UNPAID")
-            invoice_details = {}
-            raw_json = detail_map.get(row["id"])
-            if raw_json:
-                try:
-                    invoice_details = json.loads(raw_json or "{}")
-                except (TypeError, json.JSONDecodeError):
-                    invoice_details = {}
-            buyer_gstin = (invoice_details.get("buyer") or {}).get("gstin") or ""
-            bills.append({
-                "id": -int(row["id"]),
-                "bill_number": row["invoice_number"],
-                "bill_type": "B2B" if buyer_gstin else "B2C",
-                "customer_name": row["contact_name"],
-                "customer_gstin": buyer_gstin,
-                "bill_date": row["invoice_date"],
-                "due_date": row["due_date"] or "",
-                "grand_total": amount,
-                "amount_received": received,
-                "payment_status": status,
-                "payment_mode": row["payment_type"] or "",
-                "delivery_status": "UNKNOWN",
-                "items": invoice_details.get("items") or [],
-                "invoice_details": invoice_details,
-                "has_imported_pdf_details": bool(invoice_details),
-                "is_imported_summary": True,
-                "source_file": row["source_file"],
-                "source_invoice_link": row["invoice_link"],
-                "created_by": row["created_by"],
-            })
+        # Fallback only for any un-promoted historical summaries (never emit external URLs)
+        unpromoted = conn.execute(
+            """SELECT s.* FROM imported_sales_summaries s
+               WHERE s.id NOT IN (SELECT source_summary_id FROM bills WHERE source_summary_id IS NOT NULL)
+                 AND s.invoice_number NOT IN (SELECT bill_number FROM bills)"""
+        ).fetchall()
+        if unpromoted:
+            detail_map = {
+                r["summary_id"]: r["details_json"]
+                for r in conn.execute("SELECT summary_id, details_json FROM imported_sales_invoice_details").fetchall()
+            }
+            for row in unpromoted:
+                amount = round(float(row["amount"] or 0), 2)
+                remaining = round(max(0, float(row["remaining_amount"] or 0)), 2)
+                received = round(max(0, amount - remaining), 2)
+                pstatus = "PAID" if row["invoice_status"].strip().lower() == "paid" else ("PARTIAL" if received > 0 else "UNPAID")
+                invoice_details = {}
+                raw_json = detail_map.get(row["id"])
+                if raw_json:
+                    try:
+                        invoice_details = json.loads(raw_json or "{}")
+                    except (TypeError, json.JSONDecodeError):
+                        invoice_details = {}
+                buyer_gstin = (invoice_details.get("buyer") or {}).get("gstin") or ""
+                bills.append({
+                    "id": -int(row["id"]),
+                    "bill_number": row["invoice_number"],
+                    "bill_type": "B2B" if buyer_gstin else "B2C",
+                    "customer_name": row["contact_name"],
+                    "customer_gstin": buyer_gstin,
+                    "bill_date": row["invoice_date"],
+                    "due_date": _default_due_date(conn, row["invoice_date"], row["due_date"]),
+                    "grand_total": amount,
+                    "amount_received": received,
+                    "payment_status": pstatus,
+                    "payment_mode": row["payment_type"] or "",
+                    "status": "ACTIVE",
+                    "is_historical": 1,
+                    "delivery_status": "DELIVERED",
+                    "items": invoice_details.get("items") or [],
+                })
         handler.send_json({"bills": bills})
         return True
 
+    if path.startswith("/api/bills/") and len(path.strip("/").split("/")) == 3:
+        if not authorize(handler, user, "view_sales"):
+            return True
+        bid = int(path.split("/")[3])
+        bill = row_to_dict(conn.execute("SELECT * FROM bills WHERE id = ?", (bid,)).fetchone())
+        if not bill:
+            handler.send_json({"error": "Invoice not found"}, 404)
+            return True
+        bill["items"] = rows_to_list(conn.execute("SELECT * FROM bill_items WHERE bill_id = ? ORDER BY id", (bid,)).fetchall())
+        handler.send_json({"bill": bill})
+        return True
+
     if path == "/api/quotations":
-        if user["role"] != "admin":
-            handler.send_json({"error": "Admin access required"}, 403)
+        if not authorize(handler, user, "sales"):
+            return True
+        if not authorize(handler, user, "view_sales"):
             return True
         rows = conn.execute("SELECT * FROM quotations ORDER BY id DESC").fetchall()
         quotes = rows_to_list(rows)
+        qitems_by_id: dict[int, list[dict]] = defaultdict(list)
+        for qitem in conn.execute("SELECT * FROM quotation_items ORDER BY id").fetchall():
+            qd = dict(qitem)
+            qitems_by_id[qd["quotation_id"]].append(qd)
         for q in quotes:
-            q["items"] = rows_to_list(conn.execute("SELECT * FROM quotation_items WHERE quotation_id = ?", (q["id"],)).fetchall())
+            q["items"] = qitems_by_id.get(q["id"], [])
         handler.send_json({"quotations": quotes})
         return True
 
     return False
 
 
-def handle_post(handler, conn: sqlite3.Connection, path: str, body: dict) -> bool:
+def handle_post(handler, conn: sqlite3.Connection, user: dict, path: str, body: dict) -> bool:
     if path == "/api/bills":
+        if not authorize(handler, user, "sales"):
+            return True
         bill_id, bill_number, public_token = create_bill(conn, body)
         handler.send_json({"id": bill_id, "bill_number": bill_number, "public_token": public_token}, 201)
         return True
 
+    if path.startswith("/api/bills/") and path.endswith("/duplicate"):
+        if not authorize(handler, user, "sales"):
+            return True
+        bid = int(path.split("/")[3])
+        bill = row_to_dict(conn.execute("SELECT * FROM bills WHERE id = ?", (bid,)).fetchone())
+        if not bill:
+            handler.send_json({"error": "Invoice not found"}, 404)
+            return True
+        items = rows_to_list(conn.execute("SELECT * FROM bill_items WHERE bill_id = ? ORDER BY id", (bid,)).fetchall())
+        if not items:
+            handler.send_json({"error": "Cannot duplicate an empty invoice"}, 400)
+            return True
+        try:
+            new_id, new_num, new_tok = create_bill(
+                conn,
+                {
+                    "bill_type": bill["bill_type"],
+                    "customer_id": bill["customer_id"],
+                    "customer_name": bill["customer_name"],
+                    "customer_phone": bill["customer_phone"],
+                    "customer_email": bill["customer_email"],
+                    "customer_address": bill["customer_address"],
+                    "customer_gstin": bill["customer_gstin"],
+                    "customer_state": bill["customer_state"],
+                    "bill_date": today_str(),
+                    "due_date": "",
+                    "delivery_cost": bill["delivery_cost"],
+                    "label_printing_cost": bill["label_printing_cost"],
+                    "additional_charges": bill.get("additional_charges") or 0,
+                    "discount_amount": bill["discount_amount"],
+                    "round_off": bill.get("round_off") or 0,
+                    "payment_status": "UNPAID",
+                    "amount_received": 0,
+                    "payment_mode": bill["payment_mode"] or "Cash",
+                    "notes": bill["notes"] or f"Duplicated from {bill['bill_number']}",
+                    "items": [
+                        {
+                            "product_id": it["product_id"],
+                            "sku": it["sku"],
+                            "item_name": it["item_name"],
+                            "hsn_code": it["hsn_code"],
+                            "unit": it["unit"],
+                            "qty": it["qty"],
+                            "unit_price": it["unit_price"],
+                            "gst_rate": it["gst_rate"],
+                        }
+                        for it in items
+                    ],
+                },
+            )
+            handler.send_json({"id": new_id, "bill_number": new_num, "public_token": new_tok}, 201)
+        except ValueError as ve:
+            handler.send_json({"error": str(ve)}, 400)
+        return True
+
+    if path.startswith("/api/bills/") and path.endswith("/cancel"):
+        if not authorize(handler, user, "sales"):
+            return True
+        bid = int(path.split("/")[3])
+        bill = conn.execute("SELECT * FROM bills WHERE id = ?", (bid,)).fetchone()
+        if not bill:
+            handler.send_json({"error": "Invoice not found"}, 404)
+            return True
+        if (bill["status"] or "ACTIVE") == "CANCELLED":
+            handler.send_json({"error": "Invoice is already cancelled"}, 400)
+            return True
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            now = now_iso()
+            conn.execute("UPDATE bills SET status = 'CANCELLED' WHERE id = ?", (bid,))
+            if not bill["is_historical"]:
+                items = conn.execute("SELECT product_id, qty FROM bill_items WHERE bill_id = ?", (bid,)).fetchall()
+                for it in items:
+                    if not it["product_id"]:
+                        continue
+                    prod = conn.execute("SELECT * FROM products WHERE id = ?", (it["product_id"],)).fetchone()
+                    if not prod:
+                        continue
+                    new_stock = int(prod["stock_qty"]) + int(it["qty"])
+                    conn.execute("UPDATE products SET stock_qty = ?, updated_at = ? WHERE id = ?", (new_stock, now, prod["id"]))
+                    conn.execute(
+                        """INSERT INTO stock_ledger(product_id, change_type, qty_delta, reserved_delta, balance_after, reserved_after, reference_type, reference_id, note, created_at)
+                           VALUES (?, 'INVOICE_EDIT_RESTORE', ?, 0, ?, ?, 'BILL', ?, ?, ?)""",
+                        (prod["id"], int(it["qty"]), new_stock, prod["reserved_qty"], bill["bill_number"], f"Cancelled invoice {bill['bill_number']}", now),
+                    )
+            conn.execute("COMMIT")
+            handler.send_json({"ok": True, "status": "CANCELLED"})
+        except Exception as ex:
+            if conn.in_transaction:
+                conn.execute("ROLLBACK")
+            handler.send_json({"error": str(ex)}, 500)
+        return True
+
     if path.startswith("/api/bills/") and path.endswith("/confirm-delivery"):
+        if not authorize(handler, user, "sales"):
+            return True
         bid = int(path.split("/")[3])
         method = body.get("method") or "OTP"
         bill = conn.execute("SELECT * FROM bills WHERE id = ?", (bid,)).fetchone()
@@ -338,6 +492,8 @@ def handle_post(handler, conn: sqlite3.Connection, path: str, body: dict) -> boo
         return True
 
     if path == "/api/quotations":
+        if not authorize(handler, user, "sales"):
+            return True
         items = body.get("items") or []
         if not items or not (body.get("customer_name") or "").strip():
             handler.send_json({"error": "Customer name and at least one item are required"}, 400)
@@ -402,6 +558,8 @@ def handle_post(handler, conn: sqlite3.Connection, path: str, body: dict) -> boo
         return True
 
     if path.startswith("/api/quotations/") and path.endswith("/convert"):
+        if not authorize(handler, user, "sales"):
+            return True
         qid = int(path.split("/")[3])
         quote = row_to_dict(conn.execute("SELECT * FROM quotations WHERE id = ?", (qid,)).fetchone())
         if not quote:
@@ -430,12 +588,17 @@ def handle_post(handler, conn: sqlite3.Connection, path: str, body: dict) -> boo
     return False
 
 
-def handle_put(handler, conn: sqlite3.Connection, path: str, body: dict) -> bool:
+def handle_put(handler, conn: sqlite3.Connection, user: dict, path: str, body: dict) -> bool:
     if path.startswith("/api/bills/") and path.endswith("/payment"):
+        if not authorize(handler, user, "sales"):
+            return True
         bid = int(path.split("/")[3])
-        bill = conn.execute("SELECT grand_total, amount_received, previous_balance FROM bills WHERE id = ?", (bid,)).fetchone()
+        bill = conn.execute("SELECT grand_total, amount_received, previous_balance, status FROM bills WHERE id = ?", (bid,)).fetchone()
         if not bill:
             handler.send_json({"error": "Invoice not found"}, 404)
+            return True
+        if (bill["status"] or "ACTIVE") == "CANCELLED":
+            handler.send_json({"error": "Cannot record payment on a cancelled invoice"}, 400)
             return True
         status = body.get("payment_status") or "PAID"
         if body.get("amount_received") is not None:
@@ -453,10 +616,15 @@ def handle_put(handler, conn: sqlite3.Connection, path: str, body: dict) -> bool
         return True
 
     if path.startswith("/api/bills/") and len(path.strip("/").split("/")) == 3:
+        if not authorize(handler, user, "sales"):
+            return True
         bid = int(path.split("/")[3])
         bill = conn.execute("SELECT * FROM bills WHERE id = ?", (bid,)).fetchone()
         if not bill:
             handler.send_json({"error": "Invoice not found"}, 404)
+            return True
+        if (bill["status"] or "ACTIVE") == "CANCELLED":
+            handler.send_json({"error": "Cannot edit a cancelled invoice"}, 400)
             return True
         items = body.get("items") or []
         if not items:
@@ -531,17 +699,25 @@ def handle_put(handler, conn: sqlite3.Connection, path: str, body: dict) -> bool
             sgst = round(gst_total - cgst, 2) if not interstate else 0.0
             delivery_cost = float(body.get("delivery_cost") or 0)
             label_cost = float(body.get("label_printing_cost") or 0)
+            additional = float(body.get("additional_charges") or 0)
             discount = float(body.get("discount_amount") or 0)
-            grand = round(subtotal + gst_total + delivery_cost + label_cost - discount, 2)
+            raw_grand = round(subtotal + gst_total + delivery_cost + label_cost + additional - discount, 2)
+            if body.get("auto_round_off"):
+                round_off = round(round(raw_grand) - raw_grand, 2)
+            else:
+                round_off = round(float(body.get("round_off") or 0), 2)
+            grand = round(raw_grand + round_off, 2)
             received = min(grand, max(0, float(body.get("amount_received") or 0)))
             payment_status = "PAID" if received >= grand and grand > 0 else "PARTIAL" if received > 0 else "UNPAID"
             previous_balance = round(conn.execute(
-                "SELECT COALESCE(SUM(MAX(0, grand_total - amount_received)), 0) FROM bills WHERE id != ? AND LOWER(customer_name) = LOWER(?) AND payment_status != 'PAID'",
+                "SELECT COALESCE(SUM(MAX(0, grand_total - amount_received)), 0) FROM bills WHERE id != ? AND LOWER(customer_name) = LOWER(?) AND payment_status != 'PAID' AND COALESCE(status, 'ACTIVE') != 'CANCELLED'",
                 (bid, cname),
             ).fetchone()[0], 2)
+            bill_date = body.get("bill_date") or bill["bill_date"]
+            due_date = _default_due_date(conn, bill_date, body.get("due_date"))
             conn.execute(
-                """UPDATE bills SET bill_type=?, customer_id=?, customer_name=?, customer_phone=?, customer_address=?, customer_gstin=?, customer_state=?, bill_date=?, due_date=?, subtotal=?, gst_total=?, cgst_total=?, sgst_total=?, igst_total=?, delivery_cost=?, label_printing_cost=?, discount_amount=?, grand_total=?, previous_balance=?, total_balance=?, payment_status=?, amount_received=?, payment_mode=?, notes=? WHERE id=?""",
-                (bill_type, body.get("customer_id"), cname, body.get("customer_phone") or "", body.get("customer_address") or "", body.get("customer_gstin") or "", customer_state, body.get("bill_date") or bill["bill_date"], body.get("due_date") or "", round(subtotal, 2), round(gst_total, 2), cgst, sgst, igst, round(delivery_cost, 2), round(label_cost, 2), round(discount, 2), grand, previous_balance, round(previous_balance + max(0, grand - received), 2), payment_status, round(received, 2), body.get("payment_mode") or "Cash", body.get("notes") or "", bid),
+                """UPDATE bills SET bill_type=?, customer_id=?, customer_name=?, customer_phone=?, customer_address=?, customer_gstin=?, customer_state=?, bill_date=?, due_date=?, subtotal=?, gst_total=?, cgst_total=?, sgst_total=?, igst_total=?, delivery_cost=?, label_printing_cost=?, discount_amount=?, additional_charges=?, round_off=?, grand_total=?, previous_balance=?, total_balance=?, payment_status=?, amount_received=?, payment_mode=?, notes=? WHERE id=?""",
+                (bill_type, body.get("customer_id"), cname, body.get("customer_phone") or "", body.get("customer_address") or "", body.get("customer_gstin") or "", customer_state, bill_date, due_date, round(subtotal, 2), round(gst_total, 2), cgst, sgst, igst, round(delivery_cost, 2), round(label_cost, 2), round(discount, 2), round(additional, 2), round_off, grand, previous_balance, round(previous_balance + max(0, grand - received), 2), payment_status, round(received, 2), body.get("payment_mode") or "Cash", body.get("notes") or "", bid),
             )
             conn.execute("DELETE FROM bill_items WHERE bill_id = ?", (bid,))
             conn.executemany(

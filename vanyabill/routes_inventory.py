@@ -5,6 +5,7 @@ from __future__ import annotations
 import secrets
 import sqlite3
 
+from vanyabill.auth import authorize, has_permission
 from vanyabill.db import next_serial, now_iso, rows_to_list
 from vanyabill.routes_sales import create_bill_in_tx
 
@@ -19,8 +20,7 @@ def handle_get(handler, conn: sqlite3.Connection, user: dict, path: str) -> bool
         return True
 
     if path == "/api/stock-ledger":
-        if user["role"] != "admin":
-            handler.send_json({"error": "Admin access required"}, 403)
+        if not authorize(handler, user, "inventory", "reports"):
             return True
         rows = conn.execute(
             """SELECT l.*, p.sku, p.name AS product_name
@@ -31,10 +31,13 @@ def handle_get(handler, conn: sqlite3.Connection, user: dict, path: str) -> bool
         return True
 
     if path == "/api/orders":
-        if user["role"] == "admin":
+        if has_permission(user, "sales") or has_permission(user, "inventory"):
             rows = conn.execute("SELECT * FROM client_orders ORDER BY id DESC").fetchall()
-        else:
+        elif user["role"] == "client":
             rows = conn.execute("SELECT * FROM client_orders WHERE client_user_id = ? ORDER BY id DESC", (user["id"],)).fetchall()
+        else:
+            handler.send_json({"error": "Permission required"}, 403)
+            return True
         orders = rows_to_list(rows)
         for o in orders:
             o["items"] = rows_to_list(conn.execute("SELECT * FROM client_order_items WHERE order_id = ?", (o["id"],)).fetchall())
@@ -135,8 +138,10 @@ def handle_client_post(handler, conn: sqlite3.Connection, user: dict, path: str,
     return True
 
 
-def handle_admin_post(handler, conn: sqlite3.Connection, path: str, body: dict) -> bool:
+def handle_admin_post(handler, conn: sqlite3.Connection, user: dict, path: str, body: dict) -> bool:
     if path == "/api/products":
+        if not authorize(handler, user, "inventory"):
+            return True
         sku = (body.get("sku") or "").strip()
         name = (body.get("name") or "").strip()
         if not sku or not name:
@@ -180,6 +185,8 @@ def handle_admin_post(handler, conn: sqlite3.Connection, path: str, body: dict) 
         return True
 
     if path.startswith("/api/products/") and path.endswith("/stock"):
+        if not authorize(handler, user, "inventory"):
+            return True
         pid = int(path.split("/")[3])
         delta = int(body.get("qty_delta") or 0)
         note = body.get("note") or "Manual stock update"
@@ -208,6 +215,8 @@ def handle_admin_post(handler, conn: sqlite3.Connection, path: str, body: dict) 
         return True
 
     if path.startswith("/api/orders/") and path.endswith("/accept"):
+        if not authorize(handler, user, "sales"):
+            return True
         oid = int(path.split("/")[3])
         conn.execute("BEGIN IMMEDIATE")
         try:
@@ -272,6 +281,8 @@ def handle_admin_post(handler, conn: sqlite3.Connection, path: str, body: dict) 
         return True
 
     if path.startswith("/api/orders/") and path.endswith("/reject"):
+        if not authorize(handler, user, "sales"):
+            return True
         oid = int(path.split("/")[3])
         conn.execute("BEGIN IMMEDIATE")
         try:
@@ -301,8 +312,10 @@ def handle_admin_post(handler, conn: sqlite3.Connection, path: str, body: dict) 
     return False
 
 
-def handle_put(handler, conn: sqlite3.Connection, path: str, body: dict) -> bool:
+def handle_put(handler, conn: sqlite3.Connection, user: dict, path: str, body: dict) -> bool:
     if path.startswith("/api/products/"):
+        if not authorize(handler, user, "inventory"):
+            return True
         pid = int(path.split("/")[3])
         selling_price = float(body.get("selling_price") or body.get("b2c_price") or body.get("b2b_price") or 0)
         wholesale_price = float(body.get("wholesale_price") or body.get("b2b_price") or selling_price)

@@ -5,7 +5,9 @@ from pathlib import Path
 import tempfile
 import threading
 import unittest
+import urllib.error
 import urllib.request
+from datetime import datetime, timedelta
 from http.server import ThreadingHTTPServer
 
 # Point data dir to a temporary directory before importing app
@@ -38,8 +40,11 @@ class TestVanyaBill(unittest.TestCase):
         if token:
             headers["Authorization"] = f"Bearer {token}"
         r = urllib.request.Request(self.base + path, data=data, headers=headers, method=method)
-        with urllib.request.urlopen(r) as resp:
-            return resp.status, json.loads(resp.read().decode("utf-8"))
+        try:
+            with urllib.request.urlopen(r) as resp:
+                return resp.status, json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as he:
+            return he.code, json.loads(he.read().decode("utf-8") or "{}")
 
     def test_full_workflow(self):
         # 1. Login admin & client
@@ -153,18 +158,71 @@ class TestVanyaBill(unittest.TestCase):
         _, ex_del = self.req("POST", "/api/expenses", {"category": "Office & Misc", "subtotal": 200.0}, token=adm_tok)
         self.req("DELETE", f"/api/expenses/{ex_del['id']}", token=adm_tok)
 
-        # Local PDF fallback scan
+        # AI scan must be disabled (403) until a Gemini API key is configured
         sample_pdf = Path(__file__).resolve().parents[1] / "data" / "imports" / "mybillbook_pdfs" / "VT_IN_24-25_0001.pdf"
-        if sample_pdf.is_file():
-            b64 = base64.b64encode(sample_pdf.read_bytes()).decode("ascii")
-            _, scan_res = self.req("POST", "/api/ai/scan-bill", {"filename": sample_pdf.name, "mime_type": "application/pdf", "data_base64": b64, "mode": "sales"}, token=adm_tok)
-            self.assertEqual(scan_res["source"], "local_pdf")
-            self.assertTrue(scan_res["extracted"]["invoice_number"].startswith("VT/IN/"))
+        b64_payload = base64.b64encode(sample_pdf.read_bytes()).decode("ascii") if sample_pdf.is_file() else base64.b64encode(b"%PDF-1.4\ntest").decode("ascii")
+        ai_code, _ = self.req("POST", "/api/ai/scan-bill", {"filename": "test.pdf", "mime_type": "application/pdf", "data_base64": b64_payload, "mode": "sales"}, token=adm_tok)
+        self.assertEqual(ai_code, 403)
+
+        # Default due_date (+7 days), Duplicate & Cancel workflow + Dashboard charts
+        _, bill_detail = self.req("GET", f"/api/bills/{b2c['id']}", token=adm_tok)
+        expected_due = (datetime.strptime(bill_detail["bill"]["bill_date"], "%Y-%m-%d") + timedelta(days=7)).strftime("%Y-%m-%d")
+        self.assertEqual(bill_detail["bill"]["due_date"], expected_due)
+
+        dup_code, dup_bill = self.req("POST", f"/api/bills/{b2c['id']}/duplicate", {}, token=adm_tok)
+        self.assertEqual(dup_code, 201)
+        cancel_code, cancel_res = self.req("POST", f"/api/bills/{dup_bill['id']}/cancel", {}, token=adm_tok)
+        self.assertEqual(cancel_code, 200)
+        self.assertEqual(cancel_res["status"], "CANCELLED")
+        _, prods_after_cancel = self.req("GET", "/api/products", token=adm_tok)
+        p1_cancel = [x for x in prods_after_cancel["products"] if x["id"] == p1["id"]][0]
+        self.assertEqual(p1_cancel["stock_qty"], p1_pi_edit["stock_qty"])
+
+        # Multi-role RBAC & Phone Number login + Inline Party Client Portal Toggle
+        staff_code, staff_res = self.req("POST", "/api/users", {
+            "full_name": "CA Sharma",
+            "phone": "+91 9811122334",
+            "role": "ca",
+            "password": "capass123",
+        }, token=adm_tok)
+        self.assertEqual(staff_code, 201)
+        ca_login_code, ca_login = self.req("POST", "/api/auth/login", {"identifier": "9811122334", "password": "capass123"})
+        self.assertEqual(ca_login_code, 200)
+        ca_tok = ca_login["token"]
+        ca_rep_code, _ = self.req("GET", "/api/reports?period=monthly", token=ca_tok)
+        self.assertEqual(ca_rep_code, 200)
+        ca_write_code, _ = self.req("POST", "/api/bills", {"customer_name": "Blocked", "items": [{"product_id": p1["id"], "qty": 1, "unit_price": 100}]}, token=ca_tok)
+        self.assertEqual(ca_write_code, 403)
+        ca_set_code, _ = self.req("POST", "/api/settings", {"business_name": "Blocked"}, token=ca_tok)
+        self.assertEqual(ca_set_code, 403)
+
+        # Grant CA custom view/create sales permission
+        upd_code, _ = self.req("PUT", f"/api/users/{staff_res['user']['id']}", {"permissions": ["dashboard", "view_sales", "reports", "sales"]}, token=adm_tok)
+        self.assertEqual(upd_code, 200)
+        ca_me_code, ca_me = self.req("GET", "/api/auth/me", token=ca_tok)
+        self.assertEqual(ca_me_code, 200)
+        self.assertIn("sales", ca_me["user"]["permissions"])
+
+        # Party Client Portal toggle ON -> verify customer login -> toggle OFF
+        pt_on_code, pt_on = self.req("POST", f"/api/parties/{sup['id']}/portal-toggle", {"enabled": True, "password": "partypass123"}, token=adm_tok)
+        self.assertEqual(pt_on_code, 201)
+        self.assertTrue(pt_on["portal_enabled"])
+        plogin_code, _ = self.req("POST", "/api/auth/login", {"identifier": pt_on["portal_username"], "password": "partypass123"})
+        self.assertEqual(plogin_code, 200)
+        pt_off_code, pt_off = self.req("POST", f"/api/parties/{sup['id']}/portal-toggle", {"enabled": False}, token=adm_tok)
+        self.assertEqual(pt_off_code, 200)
+        self.assertFalse(pt_off["portal_enabled"])
+        plogin_off_code, _ = self.req("POST", "/api/auth/login", {"identifier": pt_on["portal_username"], "password": "partypass123"})
+        self.assertEqual(plogin_off_code, 401)
 
         _, rep = self.req("GET", "/api/reports?period=monthly", token=adm_tok)
         self.assertEqual(rep["summary"]["total_bills"], 2)
         self.assertEqual(rep["summary"]["purchases_count"], 1)
         self.assertEqual(rep["summary"]["expenses_count"], 1)
+
+        _, dash = self.req("GET", "/api/dashboard", token=adm_tok)
+        self.assertIn("sales_vs_purchases_series", dash)
+        self.assertIn("collection_breakdown", dash)
 
         # 10. Offline sync snapshot, push (with idempotency + stock conflict resolution), and logs
         _, snap = self.req("GET", "/api/sync/snapshot", token=adm_tok)
