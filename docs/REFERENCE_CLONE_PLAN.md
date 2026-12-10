@@ -169,3 +169,37 @@ Sales, purchase, return, note, challan, quotation, proforma, and recurring-invoi
 
 - Review the proposed AI feature set after the scan, theme, collection, and reconciliation entry points are mapped. No further AI scope decision is needed before finishing the reference inventory.
 - Review separate GST filing and installable-web-app proposals independently; neither is part of the parity build.
+
+---
+
+## Complete Visual Shell & Module Blueprint (Verified Plus Plan Walkthrough, 2026-12-10)
+
+### 1. Exact Visual Shell & "Backdrop + Windowed Boxes" Design Tokens
+
+- **Outer App Backdrop (`.layout` / `.app-component`):**
+  - Full-viewport flex shell (`padding: 8px; gap: 8px; background: #f0f1f3; height: 100dvh`) exposing the cool gray backdrop cleanly between and around the left navigation window and right main content window.
+- **Left Navigation Window (`.sidebar`):**
+  - Fixed `width: 240px; border-radius: 8px; border: 1px solid #e0e2e7; background: #0c1526;` (App theme) with `#1d2646` footer band (`border-radius: 0 0 7px 7px`).
+  - Business Header card (`border-radius: 8px`) with circular avatar + Business Name + Phone.
+  - Split Quick Action pill (`height: 32px; border-radius: 50px; background: #dbd8f5; color: #292d35`, right chevron `#f1f0fc`).
+  - Active menu item `.nav-btn.active` uses `border-radius: 100px; background: #2b386a; color: #ffffff`. Open accordion group `.nav-group.expanded` wraps children in `background: rgba(41, 45, 53, 0.45); border-radius: 8px; padding: 2px 4px 6px;` with `border-radius: 100px` sub-buttons.
+- **Right Main Content Window (`.main`):**
+  - Single framed white window (`flex: 1; border-radius: 8px; border: 1px solid #e0e2e7; background: #ffffff; box-shadow: 0 1px 2px rgba(16,24,40,.06), 0 1px 3px rgba(16,24,40,.1); display: flex; flex-direction: column; overflow: hidden;`).
+  - Pinned top header (`.topbar`, `min-height: 50px; padding: 0 18px; border-bottom: 1px solid #e0e2e7; background: #ffffff`) + independently scrollable inner workspace (`.main-scroll`, `flex: 1; overflow-y: auto; padding: 16px`).
+- **Inner Cards, Tables & Interactive Tokens:**
+  - **Primary Brand Accent:** `#4c3cce` (`4px`–`6px` radius buttons); **Secondary:** `#ffffff` with `1px solid #d9d4d4` border; **Focus ring:** `border-color: #948ae2; box-shadow: 0 0 0 2px #dbd8f5`.
+  - **KPI Filter Cards:** Default `#ffffff` + `1px solid #e0e2e7`; Hover `#948ae2`; Selected `1px solid #4c3cce; background: #f1f0fc`.
+  - **Financial Overview Cards:** Directional pastel gradients (`To Collect`: `#bbffce → #ffffff`, `To Pay`: `#ffd9d9 → #ffffff`, `Cash/Bank/Collected`: `#e0f0ff → #ffffff`) inside `1px solid #e0e2e7; border-radius: 8px`.
+  - **Tables:** Header `#f7f7f7`, `border-radius` top corners `7px`, cell padding `9px 12px`, `1px solid #e0e2e7` hairline dividers.
+  - **Mobile `<768px` Advantage Over Reference:** Collapse `.sidebar` into an off-canvas slide-over drawer + sticky `.mobile-shell-bar` with `@supports (padding-top: env(safe-area-inset-top))` so iOS Safari/PWA notches never clip headers (avoiding the reference app's desktop-fixed `240px` squeeze at `390px` width).
+
+### 2. Full Module Parity & Enhancement Matrix (Plan-Accessible Modules)
+
+| Phase / Priority | Module & Reference Route | Core Features, Columns & Forms to Match | Billeez / VanyaTraders Enhancements Retained |
+|---|---|---|---|
+| **Done (Phase 1–2)** | Shell, Dashboard, All Parties, Inventory, Sales Invoices, Purchases, Payment Out, Expenses, Core Reports, Settings → Manage Users | Backdrop + windowed boxes, charts & eye toggle, unified `VT/IN/` numbering, `+7 days` default due date, Edit/Duplicate/Cancel, inline Party portal toggle, multi-role RBAC + phone login, Gemini AI key gating | Client Portal orders & reservation, OTP & Paper Delivery confirmation, Label Printing Costs, Offline IndexedDB + Tailscale Sync |
+| **Phase 3A (Sales Suite)** | `Quotation` detail/composer, `Payment In` (`/vouchers/payment_in`), `Sales Return` (`/vouchers/credit_note`), `Credit Note` (`/vouchers/credit_memo`), `Delivery Challan` (`/vouchers/delivery_challan`), `Proforma Invoice` (`/vouchers/proforma`), `SharedLedger` (`/home/shared-ledger`) | Invoice-linked returns & credit notes, `Payment In` multi-invoice settlement calculator (`Payment In Discount`), non-financial Dispatch Challans, open filter chips, SharedLedger split-pane | Public share links + Delivery confirmation on Challan/Proforma |
+| **Phase 3B (Purchases Suite)** | `Purchase Return` (`/vouchers/debit_note`), `Debit Note` (`/vouchers/debit_memo`), `Purchase Orders` (`/vouchers/purchase_order`), Supplier `Payment Out` allocation | Link returns/debit notes to original purchase invoices with stock reversal, PO `Valid Till` conversion to Purchase Invoice | Gemini AI Purchase Scan autofill across PO/Purchase Invoice |
+| **Phase 3C (Cash, Reports & Settings)** | `Cash & Bank` (`/home/cash-bank`), Full `Reports Hub` (`GSTR-1`, `GSTR-2`, `GSTR-3B`, `Profit & Loss`, `Balance Sheet`, `Daybook`, `Receivable Ageing`, `Bill Wise Profit`), `Invoice Settings` & `Print Settings` live theme previewers, `Automated Bills` | Cash in hand vs bank account ledgers + transfers; GST JSON & Excel exports; A4 & 2"/3" thermal print theme configurators; recurring automated invoice schedules | Live net profit including Label Printing & Delivery margins; local print/PDF with zero external dependency |
+| **Phase 4 (POS & Tools)** | `POS Billing` (`/pos` keyboard-first counter mode), `Staff Management` (`Activity` log, Attendance/Payroll — plan-gated shell in Plus), `E-Invoicing`, `Reminders`, `CA Reports Sharing`, `SMS Marketing` | Multi-bill held screens (`Ctrl+1..B`), barcode scan focus (`F1`), tender & split payments (`F6`/`F7`), CA report schedule toggles | Offline POS queueing into IndexedDB outbox |
+| **Phase 5 (Commercial SaaS)** | Multi-Tenant **Super Admin Portal** + **Sales Team CRM** (`FUTURE_REWRITE_ARCHITECTURE.md`) | Super Admin tenant provisioning, per-business Gemini AI key & plan entitlement switches, subscription lifecycle billing (Razorpay), Sales Team lead entry & follow-ups | Seamless migration path from Phase 1–4 SQLite JSON exports into multi-tenant Postgres |

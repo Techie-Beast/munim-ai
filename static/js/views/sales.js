@@ -1075,7 +1075,7 @@ export function renderQuotations() {
     .join("");
   return `
     <div class="topbar">
-      <h2>Custom Quotations (Registered &amp; Walk-in)</h2>
+      <h2>Custom Quotations (${state.quotations.length})</h2>
       <button class="btn btn-primary" onclick="openCreateQuoteModal()">+ New Quotation</button>
     </div>
     <div class="card">

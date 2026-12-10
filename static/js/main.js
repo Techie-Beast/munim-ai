@@ -416,27 +416,29 @@ export function renderApp() {
     <div class="layout ${state.mobileNavOpen ? "mobile-nav-open" : ""}">
       <div class="mobile-nav-backdrop" onclick="toggleMobileNav()"></div>
       <aside class="sidebar no-print">
-        <div class="sidebar-brand">
-          <div class="brand-avatar">${esc(initials)}</div>
-          <div>
-            <div class="title">${esc(bizName)}</div>
-            <div class="role-tag">${esc(subTag)}</div>
-          </div>
-        </div>
-        ${isStaff && (hasPerm("sales") || hasPerm("purchases") || hasPerm("expenses") || hasPerm("parties")) ? `
-          <div class="create-invoice-wrap">
-            <div class="create-invoice-split">
-              <button class="create-invoice-btn" onclick="createInvoiceDirect()">+ Create Sales Invoice</button>
-              <button class="create-invoice-arrow" aria-label="Show create options" onclick="toggleCreateMenu('create-dd-sidebar')">▾</button>
+        <div class="sidebar-top">
+          <div class="sidebar-brand">
+            <div class="brand-avatar">${esc(initials)}</div>
+            <div>
+              <div class="title">${esc(bizName)}</div>
+              <div class="role-tag">${esc(subTag)}</div>
             </div>
-            ${renderCreateDropdown("create-dd-sidebar")}
-          </div>` : ""}
-        ${navHTML}
+          </div>
+          ${isStaff && (hasPerm("sales") || hasPerm("purchases") || hasPerm("expenses") || hasPerm("parties")) ? `
+            <div class="create-invoice-wrap">
+              <div class="create-invoice-split">
+                <button class="create-invoice-btn" onclick="createInvoiceDirect()">+ Create Sales Invoice</button>
+                <button class="create-invoice-arrow" aria-label="Show create options" onclick="toggleCreateMenu('create-dd-sidebar')">▾</button>
+              </div>
+              ${renderCreateDropdown("create-dd-sidebar")}
+            </div>` : ""}
+        </div>
+        <div class="nav-scroll">${navHTML}</div>
         <div class="sidebar-footer">
           ${isStaff ? `<button class="nav-btn" onclick="openSyncCenterModal()"><span class="nav-icon" aria-hidden="true">↻</span><span class="nav-label">${esc(syncLabel)}</span></button>` : ""}
           ${hasPerm("settings") ? `<button class="nav-btn ${state.tab === "settings" ? "active" : ""}" onclick="state.settingsTab='company';switchTab('settings')"><span class="nav-icon" aria-hidden="true">⚙</span><span class="nav-label">Settings</span></button>` : ""}
           <button class="nav-btn signout-btn" onclick="logout()"><span class="nav-icon" aria-hidden="true">↪</span><span class="nav-label">Sign Out</span></button>
-          <div class="sidebar-trust">Billeez • IndexedDB + SQLite</div>
+          <div class="sidebar-trust">100% Secure • Billeez Local PWA</div>
         </div>
       </aside>
       <main class="main">${offlineBanner}${bodyHTML}</main>

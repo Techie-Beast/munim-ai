@@ -432,7 +432,7 @@ export function renderPaymentsOut() {
   const totalOut = (state.paymentsOut || []).reduce((s, p) => s + Number(p.amount || 0), 0);
   return `
     <div class="topbar">
-      <h2>Payment Out (Supplier Payments)</h2>
+      <h2>Payment Out (${(state.paymentsOut || []).length} Supplier Payments)</h2>
       <div style="display:flex;gap:8px;">
         <button class="btn btn-outline" onclick="switchTab('purchases')">Purchase Invoices</button>
         <button class="btn btn-primary" onclick="openRecordPaymentOutModal()">+ Record Payment Out</button>

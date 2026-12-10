@@ -184,7 +184,7 @@ export function renderMfgCosts() {
     .join("");
   return `
     <div class="topbar">
-      <h2>Manufacturer One-Time Label Printing Costs</h2>
+      <h2>Manufacturer Label Printing Costs (${state.mfgCosts.length})</h2>
       <button class="btn btn-primary" onclick="openMfgCostModal()">+ Log Manufacturer Invoice</button>
     </div>
     <div class="card">
