@@ -26,6 +26,7 @@ STOCK_LEDGER_TYPES = (
     "ADJUSTMENT",
     "INVOICE_EDIT_RESTORE",
     "INVOICE_EDIT_SALE",
+    "SALES_RETURN",
     "PURCHASE",
     "PURCHASE_EDIT",
 )
@@ -52,7 +53,7 @@ def _migrate_stock_ledger_check(conn: sqlite3.Connection) -> None:
     row = conn.execute(
         "SELECT sql FROM sqlite_master WHERE type='table' AND name='stock_ledger'"
     ).fetchone()
-    if not row or "INVOICE_EDIT_RESTORE" in (row["sql"] or ""):
+    if not row or "SALES_RETURN" in (row["sql"] or ""):
         return
     allowed_sql = ", ".join(f"'{t}'" for t in STOCK_LEDGER_TYPES)
     conn.execute("PRAGMA foreign_keys=OFF;")
@@ -136,6 +137,65 @@ def _migrate_users_rbac(conn: sqlite3.Connection) -> None:
         )
         conn.execute("DROP TABLE users")
         conn.execute("ALTER TABLE users_new RENAME TO users")
+        conn.execute("COMMIT")
+    except Exception:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
+        raise
+    finally:
+        conn.execute("PRAGMA foreign_keys=ON;")
+
+
+def _migrate_quotations_check(conn: sqlite3.Connection) -> None:
+    row = conn.execute(
+        "SELECT sql FROM sqlite_master WHERE type='table' AND name='quotations'"
+    ).fetchone()
+    if not row:
+        return
+    sql_text = row["sql"] or ""
+    if "'OPEN'" in sql_text and "'CLOSED'" in sql_text:
+        return
+    conn.execute("PRAGMA foreign_keys=OFF;")
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute(
+            """CREATE TABLE quotations_new (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                quote_number TEXT UNIQUE NOT NULL,
+                customer_id INTEGER,
+                customer_name TEXT NOT NULL,
+                customer_company TEXT DEFAULT '',
+                customer_phone TEXT DEFAULT '',
+                customer_email TEXT DEFAULT '',
+                customer_address TEXT DEFAULT '',
+                customer_gstin TEXT DEFAULT '',
+                customer_state TEXT DEFAULT 'Haryana',
+                quote_type TEXT NOT NULL DEFAULT 'B2B' CHECK(quote_type IN ('B2B', 'B2C')),
+                quote_date TEXT NOT NULL,
+                valid_until TEXT DEFAULT '',
+                validity_days INTEGER NOT NULL DEFAULT 30,
+                subtotal REAL NOT NULL DEFAULT 0,
+                gst_total REAL NOT NULL DEFAULT 0,
+                delivery_cost REAL NOT NULL DEFAULT 0,
+                label_printing_cost REAL NOT NULL DEFAULT 0,
+                discount_mode TEXT NOT NULL DEFAULT 'AFTER_TAX',
+                discount_amount REAL NOT NULL DEFAULT 0,
+                additional_charges REAL NOT NULL DEFAULT 0,
+                round_off REAL NOT NULL DEFAULT 0,
+                grand_total REAL NOT NULL DEFAULT 0,
+                status TEXT NOT NULL DEFAULT 'OPEN' CHECK(status IN ('DRAFT', 'OPEN', 'SENT', 'ACCEPTED', 'CONVERTED', 'CLOSED', 'EXPIRED')),
+                notes TEXT DEFAULT '',
+                public_token TEXT UNIQUE NOT NULL,
+                converted_bill_id INTEGER,
+                created_at TEXT NOT NULL
+            )"""
+        )
+        conn.execute(
+            """INSERT INTO quotations_new(id, quote_number, customer_id, customer_name, customer_company, customer_phone, customer_email, customer_address, customer_gstin, customer_state, quote_type, quote_date, valid_until, validity_days, subtotal, gst_total, delivery_cost, label_printing_cost, discount_mode, discount_amount, additional_charges, round_off, grand_total, status, notes, public_token, converted_bill_id, created_at)
+               SELECT id, quote_number, customer_id, customer_name, customer_company, customer_phone, customer_email, customer_address, customer_gstin, customer_state, quote_type, quote_date, valid_until, validity_days, subtotal, gst_total, delivery_cost, label_printing_cost, discount_mode, discount_amount, additional_charges, round_off, grand_total, status, notes, public_token, converted_bill_id, created_at FROM quotations"""
+        )
+        conn.execute("DROP TABLE quotations")
+        conn.execute("ALTER TABLE quotations_new RENAME TO quotations")
         conn.execute("COMMIT")
     except Exception:
         if conn.in_transaction:
@@ -373,7 +433,7 @@ def init_db() -> None:
                 delivery_cost REAL NOT NULL DEFAULT 0,
                 label_printing_cost REAL NOT NULL DEFAULT 0,
                 grand_total REAL NOT NULL DEFAULT 0,
-                status TEXT NOT NULL DEFAULT 'SENT' CHECK(status IN ('DRAFT', 'SENT', 'ACCEPTED', 'CONVERTED', 'EXPIRED')),
+                status TEXT NOT NULL DEFAULT 'OPEN' CHECK(status IN ('DRAFT', 'OPEN', 'SENT', 'ACCEPTED', 'CONVERTED', 'CLOSED', 'EXPIRED')),
                 notes TEXT DEFAULT '',
                 public_token TEXT UNIQUE NOT NULL,
                 converted_bill_id INTEGER,
@@ -502,6 +562,90 @@ def init_db() -> None:
                 note TEXT DEFAULT '',
                 created_at TEXT NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS payments_in (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                payment_number TEXT UNIQUE NOT NULL,
+                customer_id INTEGER,
+                customer_name TEXT NOT NULL,
+                customer_phone TEXT DEFAULT '',
+                payment_date TEXT NOT NULL,
+                amount_received REAL NOT NULL DEFAULT 0,
+                discount_amount REAL NOT NULL DEFAULT 0,
+                total_settled REAL NOT NULL DEFAULT 0,
+                payment_mode TEXT DEFAULT 'Cash',
+                reference_no TEXT DEFAULT '',
+                notes TEXT DEFAULT '',
+                created_by_user_id INTEGER,
+                created_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS payment_in_allocations (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                payment_in_id INTEGER NOT NULL,
+                bill_id INTEGER NOT NULL,
+                bill_number TEXT NOT NULL,
+                amount_applied REAL NOT NULL DEFAULT 0,
+                discount_applied REAL NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL,
+                FOREIGN KEY (payment_in_id) REFERENCES payments_in(id) ON DELETE CASCADE,
+                FOREIGN KEY (bill_id) REFERENCES bills(id) ON DELETE CASCADE
+            );
+
+            CREATE TABLE IF NOT EXISTS sales_vouchers (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                voucher_type TEXT NOT NULL CHECK(voucher_type IN ('SALES_RETURN', 'CREDIT_NOTE', 'DELIVERY_CHALLAN', 'PROFORMA')),
+                voucher_number TEXT UNIQUE NOT NULL,
+                voucher_date TEXT NOT NULL,
+                due_date TEXT DEFAULT '',
+                validity_days INTEGER DEFAULT 0,
+                bill_type TEXT NOT NULL DEFAULT 'B2C' CHECK(bill_type IN ('B2B', 'B2C')),
+                customer_id INTEGER,
+                customer_name TEXT NOT NULL,
+                customer_phone TEXT DEFAULT '',
+                customer_address TEXT DEFAULT '',
+                customer_gstin TEXT DEFAULT '',
+                customer_state TEXT DEFAULT 'Haryana',
+                linked_bill_id INTEGER,
+                linked_bill_number TEXT DEFAULT '',
+                subtotal REAL NOT NULL DEFAULT 0,
+                gst_total REAL NOT NULL DEFAULT 0,
+                cgst_total REAL NOT NULL DEFAULT 0,
+                sgst_total REAL NOT NULL DEFAULT 0,
+                igst_total REAL NOT NULL DEFAULT 0,
+                discount_mode TEXT NOT NULL DEFAULT 'AFTER_TAX',
+                discount_amount REAL NOT NULL DEFAULT 0,
+                additional_charges REAL NOT NULL DEFAULT 0,
+                additional_charge_label TEXT DEFAULT '',
+                additional_charge_gst_rate REAL NOT NULL DEFAULT 0,
+                round_off REAL NOT NULL DEFAULT 0,
+                grand_total REAL NOT NULL DEFAULT 0,
+                amount_received REAL NOT NULL DEFAULT 0,
+                payment_mode TEXT DEFAULT 'Cash',
+                status TEXT NOT NULL DEFAULT 'OPEN' CHECK(status IN ('OPEN', 'CONVERTED', 'CLOSED')),
+                converted_bill_id INTEGER,
+                public_token TEXT UNIQUE NOT NULL,
+                notes TEXT DEFAULT '',
+                created_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS sales_voucher_items (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                voucher_id INTEGER NOT NULL,
+                product_id INTEGER,
+                sku TEXT DEFAULT '',
+                item_name TEXT NOT NULL,
+                hsn_code TEXT DEFAULT '',
+                unit TEXT DEFAULT 'Unit',
+                qty INTEGER NOT NULL,
+                unit_price REAL NOT NULL,
+                discount_pct REAL NOT NULL DEFAULT 0,
+                discount_amount REAL NOT NULL DEFAULT 0,
+                gst_rate REAL NOT NULL DEFAULT 0,
+                gst_amount REAL NOT NULL DEFAULT 0,
+                line_total REAL NOT NULL,
+                FOREIGN KEY (voucher_id) REFERENCES sales_vouchers(id) ON DELETE CASCADE
+            );
             """
         )
 
@@ -509,29 +653,46 @@ def init_db() -> None:
         _migrate_stock_ledger_check(conn)
         _migrate_users_rbac(conn)
 
-        bill_cols = {r[1] for r in conn.execute("PRAGMA table_info(bills)").fetchall()}
-        if "previous_balance" not in bill_cols:
-            conn.execute("ALTER TABLE bills ADD COLUMN previous_balance REAL NOT NULL DEFAULT 0")
-        if "total_balance" not in bill_cols:
-            conn.execute("ALTER TABLE bills ADD COLUMN total_balance REAL NOT NULL DEFAULT 0")
-        if "due_date" not in bill_cols:
-            conn.execute("ALTER TABLE bills ADD COLUMN due_date TEXT DEFAULT ''")
-        if "amount_received" not in bill_cols:
-            conn.execute("ALTER TABLE bills ADD COLUMN amount_received REAL NOT NULL DEFAULT 0")
-        if "additional_charges" not in bill_cols:
-            conn.execute("ALTER TABLE bills ADD COLUMN additional_charges REAL NOT NULL DEFAULT 0")
-        if "round_off" not in bill_cols:
-            conn.execute("ALTER TABLE bills ADD COLUMN round_off REAL NOT NULL DEFAULT 0")
-        if "status" not in bill_cols:
-            conn.execute("ALTER TABLE bills ADD COLUMN status TEXT NOT NULL DEFAULT 'ACTIVE'")
-        if "is_historical" not in bill_cols:
-            conn.execute("ALTER TABLE bills ADD COLUMN is_historical INTEGER NOT NULL DEFAULT 0")
-        if "source_summary_id" not in bill_cols:
-            conn.execute("ALTER TABLE bills ADD COLUMN source_summary_id INTEGER")
+        safe_alters = (
+            ("bills", "previous_balance", "REAL NOT NULL DEFAULT 0"),
+            ("bills", "total_balance", "REAL NOT NULL DEFAULT 0"),
+            ("bills", "due_date", "TEXT DEFAULT ''"),
+            ("bills", "amount_received", "REAL NOT NULL DEFAULT 0"),
+            ("bills", "additional_charges", "REAL NOT NULL DEFAULT 0"),
+            ("bills", "round_off", "REAL NOT NULL DEFAULT 0"),
+            ("bills", "status", "TEXT NOT NULL DEFAULT 'ACTIVE'"),
+            ("bills", "is_historical", "INTEGER NOT NULL DEFAULT 0"),
+            ("bills", "source_summary_id", "INTEGER"),
+            ("bills", "discount_mode", "TEXT NOT NULL DEFAULT 'AFTER_TAX'"),
+            ("bills", "additional_charge_label", "TEXT DEFAULT ''"),
+            ("bills", "additional_charge_gst_rate", "REAL NOT NULL DEFAULT 0"),
+            ("bills", "settlement_discount", "REAL NOT NULL DEFAULT 0"),
+            ("bills", "payment_terms_days", "INTEGER NOT NULL DEFAULT 7"),
+            ("bills", "payment_breakdown_json", "TEXT DEFAULT ''"),
+            ("bills", "repeat_config_json", "TEXT DEFAULT ''"),
+            ("bill_items", "discount_pct", "REAL NOT NULL DEFAULT 0"),
+            ("bill_items", "discount_amount", "REAL NOT NULL DEFAULT 0"),
+            ("quotations", "customer_id", "INTEGER"),
+            ("quotations", "customer_state", "TEXT DEFAULT 'Haryana'"),
+            ("quotations", "validity_days", "INTEGER NOT NULL DEFAULT 30"),
+            ("quotations", "discount_mode", "TEXT NOT NULL DEFAULT 'AFTER_TAX'"),
+            ("quotations", "discount_amount", "REAL NOT NULL DEFAULT 0"),
+            ("quotations", "additional_charges", "REAL NOT NULL DEFAULT 0"),
+            ("quotations", "round_off", "REAL NOT NULL DEFAULT 0"),
+            ("quotation_items", "hsn_code", "TEXT DEFAULT ''"),
+            ("quotation_items", "discount_pct", "REAL NOT NULL DEFAULT 0"),
+            ("quotation_items", "discount_amount", "REAL NOT NULL DEFAULT 0"),
+            ("customers", "party_role", "TEXT NOT NULL DEFAULT 'CUSTOMER'"),
+        )
+        col_cache: dict[str, set[str]] = {}
+        for tbl, col, ddl in safe_alters:
+            if tbl not in col_cache:
+                col_cache[tbl] = {r[1] for r in conn.execute(f"PRAGMA table_info({tbl})").fetchall()}
+            if col not in col_cache[tbl]:
+                conn.execute(f"ALTER TABLE {tbl} ADD COLUMN {col} {ddl}")
+                col_cache[tbl].add(col)
 
-        cust_cols = {r[1] for r in conn.execute("PRAGMA table_info(customers)").fetchall()}
-        if "party_role" not in cust_cols:
-            conn.execute("ALTER TABLE customers ADD COLUMN party_role TEXT NOT NULL DEFAULT 'CUSTOMER'")
+        _migrate_quotations_check(conn)
 
         defaults = {
             "business_name": "Vanya Traders",
@@ -570,6 +731,11 @@ def init_db() -> None:
             "b2c_seq": "1",
             "quote_seq": "1",
             "order_seq": "1",
+            "payin_seq": "1",
+            "sales_return_seq": "1",
+            "credit_note_seq": "1",
+            "challan_seq": "1",
+            "proforma_seq": "1",
         }
         for k, v in defaults.items():
             conn.execute("INSERT OR IGNORE INTO settings(key, value) VALUES (?, ?)", (k, v))

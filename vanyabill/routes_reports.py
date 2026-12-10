@@ -187,10 +187,10 @@ def handle_get(handler, conn: sqlite3.Connection, user: dict, path: str, qs: dic
         b2b_rev = conn.execute(f"SELECT COALESCE(SUM(grand_total), 0) FROM bills WHERE {active_where} AND bill_type='B2B'").fetchone()[0]
         b2c_rev = conn.execute(f"SELECT COALESCE(SUM(grand_total), 0) FROM bills WHERE {active_where} AND bill_type='B2C'").fetchone()[0]
         to_collect = conn.execute(
-            f"SELECT COALESCE(SUM(MAX(0, grand_total - amount_received)), 0) FROM bills WHERE {active_where} AND payment_status IN ('UNPAID', 'PARTIAL')"
+            f"SELECT COALESCE(SUM(MAX(0, grand_total - amount_received - COALESCE(settlement_discount, 0))), 0) FROM bills WHERE {active_where} AND payment_status IN ('UNPAID', 'PARTIAL')"
         ).fetchone()[0]
         delivered_to_collect = conn.execute(
-            f"SELECT COALESCE(SUM(MAX(0, grand_total - amount_received)), 0) FROM bills WHERE {active_where} AND delivery_status='DELIVERED' AND payment_status IN ('UNPAID', 'PARTIAL')"
+            f"SELECT COALESCE(SUM(MAX(0, grand_total - amount_received - COALESCE(settlement_discount, 0))), 0) FROM bills WHERE {active_where} AND delivery_status='DELIVERED' AND payment_status IN ('UNPAID', 'PARTIAL')"
         ).fetchone()[0]
         total_collected = conn.execute(
             f"SELECT COALESCE(SUM(amount_received), 0) FROM bills WHERE {active_where}"
@@ -261,6 +261,38 @@ def handle_get(handler, conn: sqlite3.Connection, user: dict, path: str, qs: dic
             entry = month_buckets[ym]
             series.append({"month": ym, "label": lbl, "sales": entry["sales"], "purchases": entry["purchases"], "expenses": entry["expenses"]})
 
+        # Daily (rolling 7 days) & Weekly (rolling 4 weeks) sales series
+        today_dt = datetime.now().date()
+        daily_rows = {
+            r["bill_date"]: (round(float(r["tot"]), 2), int(r["cnt"]))
+            for r in conn.execute(
+                f"SELECT bill_date, COALESCE(SUM(grand_total), 0) AS tot, COUNT(*) AS cnt FROM bills WHERE {active_where} AND bill_date >= ? GROUP BY bill_date",
+                ((today_dt - timedelta(days=6)).strftime("%Y-%m-%d"),),
+            ).fetchall()
+        }
+        daily_series = []
+        for offset in range(6, -1, -1):
+            d_dt = today_dt - timedelta(days=offset)
+            d_iso = d_dt.strftime("%Y-%m-%d")
+            s_val, s_cnt = daily_rows.get(d_iso, (0.0, 0))
+            daily_series.append({"date": d_iso, "label": d_dt.strftime("%a %d"), "sales": s_val, "count": s_cnt})
+
+        weekly_series = []
+        for w_idx in range(3, -1, -1):
+            w_end = today_dt - timedelta(days=w_idx * 7)
+            w_start = w_end - timedelta(days=6)
+            w_row = conn.execute(
+                f"SELECT COALESCE(SUM(grand_total), 0) AS tot, COUNT(*) AS cnt FROM bills WHERE {active_where} AND bill_date >= ? AND bill_date <= ?",
+                (w_start.strftime("%Y-%m-%d"), w_end.strftime("%Y-%m-%d")),
+            ).fetchone()
+            weekly_series.append({
+                "start": w_start.strftime("%Y-%m-%d"),
+                "end": w_end.strftime("%Y-%m-%d"),
+                "label": w_start.strftime("%d/%m"),
+                "sales": round(float(w_row["tot"] or 0), 2),
+                "count": int(w_row["cnt"] or 0),
+            })
+
         handler.send_json({
             "total_bills": total_bills + unpromoted_cnt,
             "b2b_revenue": round(b2b_rev, 2),
@@ -282,6 +314,8 @@ def handle_get(handler, conn: sqlite3.Connection, user: dict, path: str, qs: dic
             "latest_transactions": latest_txns,
             "low_stock_items": low_stock,
             "sales_vs_purchases_series": series,
+            "daily_sales_series": daily_series,
+            "weekly_sales_series": weekly_series,
             "collection_breakdown": {
                 "collected": round(total_collected, 2),
                 "to_collect": round(to_collect, 2),

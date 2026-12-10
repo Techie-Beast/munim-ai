@@ -275,6 +275,120 @@ class TestVanyaBill(unittest.TestCase):
                 self.assertEqual(resp.status, 200)
                 self.assertIn("text/csv", resp.headers.get("Content-Type", ""))
 
+    def test_phase3a_sales_suite_and_dashboard(self):
+        code, login = self.req("POST", "/api/auth/login", {"username": "admin", "password": "newpass123"})
+        if code != 200:
+            code, login = self.req("POST", "/api/auth/login", {"username": "admin", "password": "admin123"})
+        self.assertEqual(code, 200)
+        tok = login["token"]
+        _, prods = self.req("GET", "/api/products", token=tok)
+        p1 = prods["products"][0]
+        base_stock = int(p1["stock_qty"])
+
+        # 1. Create customer + bill with BEFORE_TAX discount, taxable additional charges, Split Payment & Profit check
+        _, cust = self.req("POST", "/api/customers", {"name": "Metro Hospitality", "gstin": "06AABCM1122K1Z5"}, token=tok)
+        code, b1 = self.req("POST", "/api/bills", {
+            "customer_id": cust["id"],
+            "customer_name": "Metro Hospitality",
+            "customer_gstin": "06AABCM1122K1Z5",
+            "discount_mode": "BEFORE_TAX",
+            "discount_amount": 50.0,
+            "additional_charges": 100.0,
+            "additional_charge_label": "Cold Chain Handling",
+            "additional_charge_gst_rate": 18.0,
+            "payment_breakdown": [{"mode": "Cash", "amount": 200.0}, {"mode": "UPI", "amount": 100.0}],
+            "items": [{"product_id": p1["id"], "qty": 5, "unit_price": 200.0, "discount_pct": 10.0, "gst_rate": 18.0}],
+        }, token=tok)
+        self.assertEqual(code, 201)
+        _, b_list = self.req("GET", "/api/bills", token=tok)
+        b1_row = [x for x in b_list["bills"] if x["id"] == b1["id"]][0]
+        # Line net: 5*200*0.9 = 900. Before-tax disc = 50 -> taxable = 850 (GST 153) + 100 extra (GST 18) => subtotal=1000, disc=50, tax=171 -> grand=1121
+        self.assertAlmostEqual(b1_row["grand_total"], 1121.0, places=2)
+        p_code, profit = self.req("GET", f"/api/bills/{b1['id']}/profit", token=tok)
+        self.assertEqual(p_code, 200)
+        self.assertIn("net_profit", profit)
+
+        # 2. Second unpaid bill + Payment In settlement & deletion reversal
+        _, b2 = self.req("POST", "/api/bills", {
+            "customer_id": cust["id"],
+            "customer_name": "Metro Hospitality",
+            "items": [{"product_id": p1["id"], "qty": 2, "unit_price": 250.0, "gst_rate": 18.0}],
+        }, token=tok)
+        _, pi = self.req("POST", "/api/payments-in", {
+            "customer_id": cust["id"],
+            "customer_name": "Metro Hospitality",
+            "payment_mode": "UPI",
+            "amount_received": 900.0,
+            "discount_amount": 21.0,
+            "allocations": [
+                {"bill_id": b1["id"], "amount_applied": 800.0, "discount_applied": 21.0},
+                {"bill_id": b2["id"], "amount_applied": 100.0, "discount_applied": 0.0},
+            ],
+        }, token=tok)
+        self.assertTrue(pi["payment_number"].startswith("PAYIN-"))
+        _, bills_res = self.req("GET", "/api/bills", token=tok)
+        b1_after = [x for x in bills_res["bills"] if x["id"] == b1["id"]][0]
+        b2_after = [x for x in bills_res["bills"] if x["id"] == b2["id"]][0]
+        self.assertEqual(b1_after["payment_status"], "PAID")
+        self.assertEqual(b2_after["payment_status"], "PARTIAL")
+
+        del_code, _ = self.req("DELETE", f"/api/payments-in/{pi['id']}", token=tok)
+        self.assertEqual(del_code, 200)
+        _, bills_rev = self.req("GET", "/api/bills", token=tok)
+        b1_rev = [x for x in bills_rev["bills"] if x["id"] == b1["id"]][0]
+        self.assertEqual(b1_rev["payment_status"], "PARTIAL")
+
+        # 3. Sales Return restores stock and Delete reverses stock
+        _, sr = self.req("POST", "/api/sales-returns", {
+            "customer_id": cust["id"],
+            "customer_name": "Metro Hospitality",
+            "linked_bill_id": b1["id"],
+            "items": [{"product_id": p1["id"], "item_name": p1["name"], "qty": 2, "unit_price": 200.0, "gst_rate": 18.0}],
+        }, token=tok)
+        self.assertTrue(sr["voucher_number"].startswith("SR-"))
+        _, pub_sr = self.req("GET", f"/api/public/vouchers/{sr['public_token']}")
+        self.assertEqual(pub_sr["voucher"]["voucher_number"], sr["voucher_number"])
+        _, prods_sr = self.req("GET", "/api/products", token=tok)
+        p1_sr = [x for x in prods_sr["products"] if x["id"] == p1["id"]][0]
+        self.assertEqual(p1_sr["stock_qty"], base_stock - 7 + 2)
+        self.req("DELETE", f"/api/sales-returns/{sr['id']}", token=tok)
+
+        # 4. Credit Note, Delivery Challan convert, Proforma convert, Quote Close
+        _, cn = self.req("POST", "/api/credit-notes", {
+            "customer_name": "Metro Hospitality",
+            "linked_bill_id": b1["id"],
+            "items": [{"item_name": "Rate adjustment", "qty": 1, "unit_price": 100.0, "gst_rate": 18.0}],
+        }, token=tok)
+        self.assertTrue(cn["voucher_number"].startswith("CN-"))
+
+        _, dc = self.req("POST", "/api/delivery-challans", {
+            "customer_name": "Metro Hospitality",
+            "items": [{"product_id": p1["id"], "item_name": p1["name"], "qty": 1, "unit_price": 200.0, "gst_rate": 18.0}],
+        }, token=tok)
+        _, dc_conv = self.req("POST", f"/api/delivery-challans/{dc['id']}/convert", {}, token=tok)
+        self.assertTrue(dc_conv["bill_number"].startswith("VT/IN/"))
+
+        _, pf = self.req("POST", "/api/proforma-invoices", {
+            "customer_name": "Metro Hospitality",
+            "validity_days": 15,
+            "items": [{"product_id": p1["id"], "item_name": p1["name"], "qty": 1, "unit_price": 200.0, "gst_rate": 18.0}],
+        }, token=tok)
+        _, pf_conv = self.req("POST", f"/api/proforma-invoices/{pf['id']}/convert", {}, token=tok)
+        self.assertTrue(pf_conv["bill_number"].startswith("VT/IN/"))
+
+        _, qt = self.req("POST", "/api/quotations", {
+            "customer_name": "Prospect Corp",
+            "validity_days": 14,
+            "items": [{"product_id": p1["id"], "item_name": p1["name"], "qty": 2, "unit_price": 200.0, "gst_rate": 18.0}],
+        }, token=tok)
+        _, q_st = self.req("POST", f"/api/quotations/{qt['id']}/status", {"status": "CLOSED"}, token=tok)
+        self.assertEqual(q_st["status"], "CLOSED")
+
+        # 5. Dashboard Daily/Weekly/Monthly series
+        _, dash = self.req("GET", "/api/dashboard", token=tok)
+        self.assertEqual(len(dash["daily_sales_series"]), 7)
+        self.assertEqual(len(dash["weekly_sales_series"]), 4)
+
 
 if __name__ == "__main__":
     unittest.main()

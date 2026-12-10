@@ -10,6 +10,8 @@ export let draftBillForm = {};
 let createBillPreview = false;
 let editingBillId = null;
 let pendingSalesScanFile = null;
+let billPrintCopyLabel = "Original for Recipient";
+let draftQuoteItems = [];
 
 function addDaysToIso(dateStr, days) {
   const dt = new Date(`${dateStr}T00:00:00`);
@@ -111,6 +113,35 @@ export function backToBills() {
   triggerRender();
 }
 
+export function setBillPrintCopy(label) {
+  billPrintCopyLabel = label || "Original for Recipient";
+  const el = document.getElementById("bill-copy-badge");
+  if (el) el.textContent = billPrintCopyLabel.toUpperCase();
+}
+
+export async function openProfitDetailsModal(id) {
+  try {
+    const res = await api(`/api/bills/${id}/profit`);
+    openModal(`Profit Details — ${res.bill_number}`, `
+      <div class="profit-formula-box">
+        <div class="pf-row"><span>Sales Amount (Net of Discounts)</span><strong>${fmtINR(res.sales_amount)}</strong></div>
+        <div class="pf-row"><span>(-) Cost of Goods Sold (COGS)</span><strong>${fmtINR(res.cogs_amount)}</strong></div>
+        <div class="pf-row"><span>(-) Operating Costs (Delivery + Label)</span><strong>${fmtINR(res.operating_costs)}</strong></div>
+        <div class="pf-row pf-net"><span>Net Invoice Profit (${Number(res.margin_pct || 0).toFixed(1)}%)</span><strong style="color:${res.net_profit >= 0 ? "#15803d" : "#dc2626"};">${fmtINR(res.net_profit)}</strong></div>
+      </div>
+      <div class="table-wrap" style="margin-top:12px;">
+        <table>
+          <thead><tr><th>Item</th><th class="num">Qty</th><th class="num">Sell Total</th><th class="num">Purchase Cost</th><th class="num">Line Profit</th></tr></thead>
+          <tbody>${(res.items || []).map((it) => `<tr><td><strong>${esc(it.item_name)}</strong></td><td class="num">${it.qty}</td><td class="num">${fmtINR(it.line_sales)}</td><td class="num">${fmtINR(it.line_cogs)}</td><td class="num" style="color:${it.line_profit >= 0 ? "#15803d" : "#dc2626"};"><strong>${fmtINR(it.line_profit)}</strong></td></tr>`).join("")}</tbody>
+        </table>
+      </div>
+      <div style="display:flex;justify-content:flex-end;margin-top:14px;"><button class="btn btn-primary" onclick="closeModal()">Close</button></div>
+    `);
+  } catch (err) {
+    toast(err.message, true);
+  }
+}
+
 export function renderBillDetail() {
   const bill = state.bills.find((entry) => Number(entry.id) === Number(state.billViewId));
   if (!bill) return `<div class="topbar"><h2>Invoice not found</h2><button class="btn btn-outline" onclick="backToBills()">Back to Sales Invoices</button></div>`;
@@ -128,10 +159,17 @@ export function renderBillDetail() {
       <button class="btn btn-outline" onclick="backToBills()">← Sales Invoices</button>
       <div class="bill-detail-heading"><div><small>SALES INVOICE${bill.is_historical ? " • ARCHIVE" : ""}</small><h2>${esc(bill.bill_number)}</h2></div><span class="badge ${statusClass}">${statusLabel}</span></div>
       <div class="bill-detail-actions">
+        <select class="invoice-filter" aria-label="Print copy type" onchange="setBillPrintCopy(this.value)">
+          <option ${billPrintCopyLabel === "Original for Recipient" ? "selected" : ""}>Original for Recipient</option>
+          <option ${billPrintCopyLabel === "Duplicate for Transporter" ? "selected" : ""}>Duplicate for Transporter</option>
+          <option ${billPrintCopyLabel === "Triplicate for Supplier" ? "selected" : ""}>Triplicate for Supplier</option>
+        </select>
         <button class="btn btn-outline" onclick="document.getElementById('tax-inv-view')&&(document.getElementById('tax-inv-view').style.display='block',document.getElementById('paper-slip-view').style.display='none')">Invoice</button>
         ${!bill.is_imported_summary ? `<button class="btn btn-outline" onclick="document.getElementById('tax-inv-view')&&(document.getElementById('tax-inv-view').style.display='none',document.getElementById('paper-slip-view').style.display='block')">Paper Slip</button>` : ""}
         <button class="btn btn-outline" onclick="window.print()">Print / Save PDF</button>
         ${bill.public_token ? `<button class="btn btn-outline" onclick="copyLink('bill','${esc(bill.public_token)}')">Copy public link</button>` : ""}
+        ${(hasPerm("reports") || hasPerm("sales")) && !bill.is_imported_summary ? `<button class="btn btn-outline" onclick="openProfitDetailsModal(${bill.id})">Profit Details</button>` : ""}
+        ${canEdit && !isCancelled ? `<button class="btn btn-outline" onclick="openCreditNoteForBill(${bill.id})">Issue Credit Note</button>` : ""}
         ${canEdit && !isCancelled && !isDelivered ? `<button class="btn btn-outline" onclick="openDeliveryModal(${bill.id}, '${esc(bill.bill_number)}')">Confirm delivery</button>` : isDelivered ? `<span class="badge badge-delivered">Delivered</span>` : ""}
         ${canEdit && !isCancelled && !isPaid ? `<button class="btn btn-outline" onclick="openBillPaymentModal(${bill.id})">Record Payment</button>` : ""}
         ${canEdit ? `<button class="btn btn-outline" onclick="duplicateBill(${bill.id})">Duplicate</button>` : ""}
@@ -139,6 +177,7 @@ export function renderBillDetail() {
         ${canEdit && !isCancelled ? `<button class="btn btn-primary" onclick="openEditBillModal(${bill.id})">Edit Invoice</button>` : ""}
       </div>
     </div>
+    <div style="text-align:right;margin-bottom:6px;"><span id="bill-copy-badge" class="badge" style="background:#eef2ff;color:#4338ca;font-size:11px;">${esc(billPrintCopyLabel.toUpperCase())}</span></div>
     <div class="bill-detail-layout">
       <div class="bill-detail-document">${docHTML}</div>
       <aside class="bill-payment-history no-print"><div class="bill-payment-history-head"><div><small>PAYMENT HISTORY</small><h3>${esc(bill.bill_number)}</h3></div><span class="badge ${isCancelled ? "badge-unpaid" : isDelivered ? "badge-delivered" : "badge-pending"}">${isCancelled ? "Cancelled" : isDelivered ? "Delivered" : "Pending delivery"}</span></div>
@@ -195,7 +234,7 @@ export function renderBills(renderCreateDropdownFn) {
       const searchText = [b.bill_number, b.customer_name, b.customer_phone, b.customer_gstin, b.bill_type, b.payment_status, b.status, b.delivery_status].join(" ").toLocaleLowerCase();
       return `
       <tr class="invoice-row-clickable ${isCancelled ? "row-cancelled" : ""}" data-bill-row data-bill-id="${b.id}" data-search="${esc(searchText)}" onclick="handleBillRowClick(event, ${b.id})">
-        <td class="select-cell">${b.is_imported_summary ? "—" : `<input type="checkbox" aria-label="Select invoice ${esc(b.bill_number)}" value="${b.id}" />`}</td>
+        <td class="select-cell">${b.is_imported_summary ? "—" : `<input type="checkbox" aria-label="Select invoice ${esc(b.bill_number)}" value="${b.id}" onchange="updateBillSelectionBar()" />`}</td>
         <td class="invoice-date-cell">${esc(formatBillDate(b.bill_date))}</td>
         <td><strong>${esc(b.bill_number)}</strong></td>
         <td><strong>${esc(b.customer_name)}</strong>${b.customer_gstin ? `<br><small class="muted">GSTIN: ${esc(b.customer_gstin)}</small>` : ""}</td>
@@ -288,6 +327,14 @@ export function renderBills(renderCreateDropdownFn) {
         ${renderCreateDropdownFn("create-dd-top")}
       </div>` : ""}
     </div>
+    <div id="bill-selection-bar" class="bulk-sel-bar" style="display:none;">
+      <strong id="bill-sel-count">0 invoices selected</strong>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;">
+        <button class="btn btn-sm btn-outline" onclick="bulkPrintSelectedBills()">Bulk Print Selected</button>
+        <button class="btn btn-sm btn-outline" onclick="downloadSelectedBillsCsv()">Download CSV</button>
+        <button class="btn btn-sm btn-outline" onclick="selectVisibleBills(false)">Clear Selection</button>
+      </div>
+    </div>
     <div class="card invoice-table-card">
       <div class="table-wrap">
         <table class="invoice-table">
@@ -327,10 +374,31 @@ export function applyBillSearch() {
   if (empty) empty.hidden = visible !== 0 || rows.length === 0;
 }
 
+export function updateBillSelectionBar() {
+  const checked = [...document.querySelectorAll("[data-bill-row] input[type=checkbox]:checked")];
+  const bar = document.getElementById("bill-selection-bar");
+  const count = document.getElementById("bill-sel-count");
+  if (!bar) return;
+  bar.style.display = checked.length ? "flex" : "none";
+  if (count) count.textContent = `${checked.length} invoice${checked.length === 1 ? "" : "s"} selected`;
+}
+
 export function selectVisibleBills(checked) {
   document.querySelectorAll("[data-bill-row]:not([hidden]) input[type=checkbox]").forEach((el) => { el.checked = checked; });
   showBillBulkMenu = false;
   document.querySelector(".bill-bulk-menu")?.classList.remove("open");
+  updateBillSelectionBar();
+}
+
+export function bulkPrintSelectedBills() {
+  const ids = [...document.querySelectorAll("[data-bill-row] input[type=checkbox]:checked")].map((el) => Number(el.value));
+  const selected = state.bills.filter((b) => ids.includes(Number(b.id)));
+  if (!selected.length) { toast("Select one or more invoices first", true); return; }
+  const html = selected.map((b) => `<div style="page-break-after:always;margin-bottom:24px;">${renderPrintableBillHTML(b, state.settings, false)}</div>`).join("");
+  const win = window.open("", "_blank");
+  if (!win) { toast("Allow popups to print multiple invoices.", true); return; }
+  win.document.write(`<!doctype html><html><head><title>Bulk Print Invoices</title><link rel="stylesheet" href="/static/styles.css" /></head><body style="background:#fff;padding:16px;">${html}<script>setTimeout(()=>window.print(),350);</script></body></html>`);
+  win.document.close();
 }
 
 export function downloadSelectedBillsCsv() {
@@ -373,39 +441,63 @@ export function openBillPaymentModal(id) {
   if (!bill) { toast("Invoice not found", true); return; }
   const outstanding = billOutstandingAmount(bill);
   openModal(`Record Payment — ${bill.bill_number}`, `<form id="bill-payment-form" onsubmit="submitBillPayment(event, ${bill.id})">
-    <div class="field"><label>Amount received now</label><input id="bill-payment-amount" type="number" min="0.01" max="${outstanding.toFixed(2)}" step="0.01" required value="${outstanding.toFixed(2)}" /></div>
+    <div class="form-grid">
+      <div class="field"><label>Amount received now (₹)</label><input id="bill-payment-amount" type="number" min="0" max="${outstanding.toFixed(2)}" step="0.01" required value="${outstanding.toFixed(2)}" /></div>
+      <div class="field"><label>Discount during Payment In (₹)</label><input id="bill-payment-discount" type="number" min="0" max="${outstanding.toFixed(2)}" step="0.01" value="0" /></div>
+    </div>
     <div class="field"><label>Payment mode</label><select id="bill-payment-mode"><option>Cash</option><option>UPI</option><option>Bank Transfer</option><option>Card</option><option>Cheque</option></select></div>
-    <div class="bill-payment-preview"><span>Invoice amount <strong>${fmtINR(bill.grand_total)}</strong></span><span>Previously received <strong>${fmtINR(bill.amount_received || 0)}</strong></span><span>Balance after this payment <strong id="bill-payment-balance">${fmtINR(0)}</strong></span></div>
+    <div class="bill-payment-preview"><span>Invoice amount <strong>${fmtINR(bill.grand_total)}</strong></span><span>Prev. received + disc <strong>${fmtINR(Number(bill.amount_received || 0) + Number(bill.settlement_discount || 0))}</strong></span><span>Balance after payment <strong id="bill-payment-balance">${fmtINR(0)}</strong></span></div>
     <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:14px;"><button type="button" class="btn btn-outline" onclick="closeModal()">Cancel</button><button class="btn btn-primary" type="submit">Save Payment</button></div>
   </form>`);
   const amountInput = document.getElementById("bill-payment-amount");
-  amountInput?.addEventListener("input", () => {
-    const totalReceived = Number(bill.amount_received || 0) + Math.max(0, Number(amountInput.value || 0));
+  const discInput = document.getElementById("bill-payment-discount");
+  const updatePreview = (changedField) => {
+    let amt = Math.max(0, Number(amountInput?.value || 0));
+    let disc = Math.max(0, Number(discInput?.value || 0));
+    if (changedField === "discount" && discInput) {
+      disc = Math.min(outstanding, disc);
+      amt = Math.max(0, Number((outstanding - disc).toFixed(2)));
+      if (amountInput) amountInput.value = amt.toFixed(2);
+    } else if (amt + disc > outstanding) {
+      disc = Math.max(0, Number((outstanding - amt).toFixed(2)));
+      if (discInput) discInput.value = disc.toFixed(2);
+    }
+    const bal = Math.max(0, outstanding - amt - disc);
     const balance = document.getElementById("bill-payment-balance");
-    if (balance) balance.textContent = fmtINR(Math.max(0, Number(bill.grand_total || 0) - totalReceived));
-  });
+    if (balance) balance.textContent = fmtINR(bal);
+  };
+  amountInput?.addEventListener("input", () => updatePreview("amount"));
+  discInput?.addEventListener("input", () => updatePreview("discount"));
 }
 
 export async function submitBillPayment(event, id) {
   event.preventDefault();
   const bill = state.bills.find((entry) => Number(entry.id) === Number(id));
   if (!bill) { toast("Invoice not found", true); return; }
-  const payment = Number(document.getElementById("bill-payment-amount").value || 0);
+  const outstanding = billOutstandingAmount(bill);
+  const payment = Math.max(0, Number(document.getElementById("bill-payment-amount").value || 0));
+  const discountNow = Math.max(0, Number(document.getElementById("bill-payment-discount")?.value || 0));
+  if (payment + discountNow <= 0 || payment + discountNow > outstanding + 0.01) {
+    toast("Enter an amount + discount within the outstanding balance.", true);
+    return;
+  }
   const amountReceived = Math.min(Number(bill.grand_total || 0), Number(bill.amount_received || 0) + payment);
-  if (payment <= 0 || payment > billOutstandingAmount(bill)) { toast("Enter an amount within the outstanding balance.", true); return; }
-  const paymentStatus = amountReceived >= Number(bill.grand_total || 0) ? "PAID" : "PARTIAL";
+  const totalDiscount = Number(bill.settlement_discount || 0) + discountNow;
+  const remaining = Math.max(0, Number(bill.grand_total || 0) - amountReceived - totalDiscount);
+  const paymentStatus = remaining <= 0.01 ? "PAID" : amountReceived > 0 || totalDiscount > 0 ? "PARTIAL" : "UNPAID";
   try {
-    await api(`/api/bills/${id}/payment`, { method: "PUT", body: JSON.stringify({ payment_status: paymentStatus, amount_received: amountReceived, payment_mode: document.getElementById("bill-payment-mode").value }) });
+    await api(`/api/bills/${id}/payment`, { method: "PUT", body: JSON.stringify({ payment_status: paymentStatus, amount_received: amountReceived, discount_amount: totalDiscount, payment_mode: document.getElementById("bill-payment-mode").value }) });
     closeModal();
     await triggerLoadAll();
     if (state.tab === "bill_view") state.billViewId = Number(id);
     triggerRender();
-    toast("Payment recorded.");
+    toast(discountNow > 0 ? "Payment & settlement discount recorded." : "Payment recorded.");
   } catch (err) {
     if (isNetworkError(err) && Number(id) > 0) {
       const mode = document.getElementById("bill-payment-mode").value;
-      await queueOfflineMutation("RECORD_BILL_PAYMENT", "", { bill_id: Number(id), amount_received: amountReceived, payment_mode: mode });
+      await queueOfflineMutation("RECORD_BILL_PAYMENT", "", { bill_id: Number(id), amount_received: amountReceived, discount_amount: totalDiscount, payment_mode: mode });
       bill.amount_received = amountReceived;
+      bill.settlement_discount = totalDiscount;
       bill.payment_status = paymentStatus;
       closeModal();
       triggerRender();
@@ -480,11 +572,21 @@ export function openCreateBillModal(billType = "B2C") {
     delivery_cost: 0,
     label_printing_cost: 0,
     additional_charges: 0,
+    additional_charge_label: "Additional Charges",
+    additional_charge_gst_rate: 0,
     discount_amount: 0,
+    discount_mode: "AFTER_TAX",
     round_off: 0,
+    round_off_dir: "ADD",
     auto_round_off: false,
     amount_received: 0,
     payment_mode: "Cash",
+    use_split_payments: false,
+    split_payments: [],
+    repeat_enabled: false,
+    repeat_every_n: 1,
+    repeat_unit: "Months",
+    repeat_end_date: "",
     notes: "",
     mark_fully_paid: false,
   };
@@ -499,6 +601,11 @@ export function openEditBillModal(id) {
   const defaultDays = getDefaultDueDays();
   const billDate = bill.bill_date || "";
   const dueDate = bill.due_date || addDaysToIso(billDate, defaultDays);
+  let breakdown = [];
+  try { breakdown = bill.payment_breakdown_json ? JSON.parse(bill.payment_breakdown_json) : []; } catch { breakdown = []; }
+  let repeatCfg = null;
+  try { repeatCfg = bill.repeat_config_json ? JSON.parse(bill.repeat_config_json) : null; } catch { repeatCfg = null; }
+  const roVal = Number(bill.round_off || 0);
   draftBillForm = {
     bill_type: bill.bill_type || (bill.customer_gstin ? "B2B" : "B2C"),
     manual_bill_type: true,
@@ -510,16 +617,26 @@ export function openEditBillModal(id) {
     customer_address: bill.customer_address || "",
     party_query: "",
     bill_date: billDate,
-    payment_terms_days: "custom",
+    payment_terms_days: bill.payment_terms_days != null ? String(bill.payment_terms_days) : "custom",
     due_date: dueDate,
     delivery_cost: Number(bill.delivery_cost || 0),
     label_printing_cost: Number(bill.label_printing_cost || 0),
     additional_charges: Number(bill.additional_charges || 0),
+    additional_charge_label: bill.additional_charge_label || "Additional Charges",
+    additional_charge_gst_rate: Number(bill.additional_charge_gst_rate || 0),
     discount_amount: Number(bill.discount_amount || 0),
-    round_off: Number(bill.round_off || 0),
+    discount_mode: bill.discount_mode || "AFTER_TAX",
+    round_off: Math.abs(roVal),
+    round_off_dir: roVal < 0 ? "REDUCE" : "ADD",
     auto_round_off: false,
     amount_received: Number(bill.amount_received || (bill.payment_status === "PAID" ? bill.grand_total : 0)),
     payment_mode: bill.payment_mode || "Cash",
+    use_split_payments: Array.isArray(breakdown) && breakdown.length > 1,
+    split_payments: Array.isArray(breakdown) && breakdown.length ? breakdown : [],
+    repeat_enabled: Boolean(repeatCfg?.enabled),
+    repeat_every_n: Number(repeatCfg?.every_n || 1),
+    repeat_unit: repeatCfg?.unit || "Months",
+    repeat_end_date: repeatCfg?.end_date || "",
     notes: bill.notes || "",
     mark_fully_paid: bill.payment_status === "PAID",
   };
@@ -531,6 +648,7 @@ export function openEditBillModal(id) {
     unit: item.unit || "Unit",
     qty: Number(item.qty || 1),
     unit_price: Number(item.unit_price || 0),
+    discount_pct: Number(item.discount_pct || 0),
     gst_rate: Number(item.gst_rate || 0),
   }));
   renderCreateBillModal();
@@ -602,6 +720,15 @@ export function updateBillDraft(key, value) {
       if (toggle) toggle.checked = nextType === "B2B";
     }
   }
+  if (key === "customer_name") {
+    const canSave = Boolean(String(value || "").trim());
+    ["btn-save-bill", "btn-save-new-bill"].forEach((id) => {
+      const btn = document.getElementById(id);
+      if (btn) btn.disabled = !canSave;
+    });
+    const guardHint = document.getElementById("bill-party-guard-hint");
+    if (guardHint) guardHint.style.display = canSave ? "none" : "block";
+  }
   if (key !== "amount_received" && key !== "mark_fully_paid") draftBillForm.mark_fully_paid = false;
   refreshBillSummary();
 }
@@ -651,11 +778,14 @@ export function updateDraftBillItem(index, key, value) {
       });
     }
   } else if (key === "qty") item.qty = Math.max(1, parseInt(value || 1, 10));
+  else if (key === "discount_pct") item.discount_pct = Math.min(100, Math.max(0, Number(value || 0)));
   else item[key] = Number(value || 0);
   refreshBillSummary();
   const product = state.products.find((entry) => String(entry.id) === String(item.product_id));
+  const rate = Number(item.gst_rate ?? product?.gst_rate ?? 0);
+  const net = Number(item.qty || 0) * Number(item.unit_price || 0) * (1 - Number(item.discount_pct || 0) / 100);
   const lineTotal = document.getElementById(`invoice-line-total-${index}`);
-  if (lineTotal) lineTotal.textContent = fmtINR(Number(item.qty || 0) * Number(item.unit_price || 0) * (1 + Number(product?.gst_rate ?? item.gst_rate ?? 0) / 100));
+  if (lineTotal) lineTotal.textContent = fmtINR(net * (1 + rate / 100));
 }
 
 export function addBillDraftItem(productId) {
@@ -671,6 +801,7 @@ export function addBillDraftItem(productId) {
       hsn_code: product.hsn_code,
       unit: product.unit,
       gst_rate: Number(product.gst_rate || 0),
+      discount_pct: 0,
       qty: 1,
       unit_price: getEffectiveProductPrice(product, draftBillForm.bill_type),
     });
@@ -704,20 +835,38 @@ export function renderBillItemPickerRows() {
 }
 
 export function getDraftBillTotals() {
-  const subtotal = draftBillItems.reduce((sum, item) => sum + Number(item.qty || 0) * Number(item.unit_price || 0), 0);
-  const tax = draftBillItems.reduce((sum, item) => {
+  const lines = draftBillItems.map((item) => {
     const product = state.products.find((entry) => String(entry.id) === String(item.product_id));
-    return sum + Number(item.qty || 0) * Number(item.unit_price || 0) * Number(product?.gst_rate ?? item.gst_rate ?? 0) / 100;
+    const gross = Number(item.qty || 0) * Number(item.unit_price || 0);
+    const discPct = Math.min(100, Math.max(0, Number(item.discount_pct || 0)));
+    const net = gross * (1 - discPct / 100);
+    const gstRate = Number(item.gst_rate ?? product?.gst_rate ?? 0);
+    return { net, gstRate };
+  });
+  const subtotal = lines.reduce((sum, l) => sum + l.net, 0);
+  const discountMode = draftBillForm.discount_mode || "AFTER_TAX";
+  const rawDiscount = Math.max(0, Number(draftBillForm.discount_amount || 0));
+  const effDiscount = discountMode === "BEFORE_TAX" ? Math.min(subtotal, rawDiscount) : rawDiscount;
+  let tax = lines.reduce((sum, l) => {
+    let taxable = l.net;
+    if (discountMode === "BEFORE_TAX" && subtotal > 0 && effDiscount > 0) {
+      taxable = Math.max(0, l.net - effDiscount * (l.net / subtotal));
+    }
+    return sum + taxable * l.gstRate / 100;
   }, 0);
-  const discount = Number(draftBillForm.discount_amount || 0);
-  const delivery = Number(draftBillForm.delivery_cost || 0);
-  const labelCost = Number(draftBillForm.label_printing_cost || 0);
-  const additional = Number(draftBillForm.additional_charges || 0);
-  const rawTotal = Math.max(0, subtotal + tax + delivery + labelCost + additional - discount);
+  const delivery = Math.max(0, Number(draftBillForm.delivery_cost || 0));
+  const labelCost = Math.max(0, Number(draftBillForm.label_printing_cost || 0));
+  const additional = Math.max(0, Number(draftBillForm.additional_charges || 0));
+  const addGstRate = Math.max(0, Number(draftBillForm.additional_charge_gst_rate || 0));
+  tax += additional * addGstRate / 100;
+  const rawTotal = discountMode === "BEFORE_TAX"
+    ? Math.max(0, (subtotal - effDiscount) + tax + delivery + labelCost + additional)
+    : Math.max(0, subtotal + tax + delivery + labelCost + additional - effDiscount);
+  const manualSign = draftBillForm.round_off_dir === "REDUCE" ? -1 : 1;
   const roundOff = draftBillForm.auto_round_off
     ? Number((Math.round(rawTotal) - rawTotal).toFixed(2))
-    : Number(draftBillForm.round_off || 0);
-  return { subtotal, tax, discount, delivery, labelCost, additional, roundOff, total: Math.max(0, Number((rawTotal + roundOff).toFixed(2))) };
+    : Number((manualSign * Math.abs(Number(draftBillForm.round_off || 0))).toFixed(2));
+  return { subtotal, tax, discount: effDiscount, discountMode, delivery, labelCost, additional, roundOff, total: Math.max(0, Number((rawTotal + roundOff).toFixed(2))) };
 }
 
 export function refreshBillSummary() {
@@ -733,7 +882,14 @@ export function refreshBillSummary() {
   if (tax) tax.textContent = fmtINR(totals.tax);
   if (subtotal) subtotal.textContent = fmtINR(totals.subtotal);
   if (roundOffEl) roundOffEl.textContent = `${totals.roundOff >= 0 ? "+" : ""}${fmtINR(totals.roundOff)}`;
-  if (draftBillForm.mark_fully_paid && received) received.value = totals.total.toFixed(2);
+  if (draftBillForm.use_split_payments) {
+    const splitSum = (draftBillForm.split_payments || []).reduce((s, r) => s + Math.max(0, Number(r.amount || 0)), 0);
+    draftBillForm.amount_received = Number(splitSum.toFixed(2));
+    if (received) received.value = draftBillForm.amount_received.toFixed(2);
+  } else if (draftBillForm.mark_fully_paid && received) {
+    received.value = totals.total.toFixed(2);
+    draftBillForm.amount_received = totals.total;
+  }
   const receivedAmount = Number(received?.value ?? draftBillForm.amount_received ?? 0);
   if (receivedTotal) receivedTotal.textContent = fmtINR(receivedAmount);
   if (balance) balance.textContent = fmtINR(Math.max(0, totals.total - receivedAmount));
@@ -744,8 +900,10 @@ export function renderBillItemRows() {
   if (!body) return;
   body.innerHTML = draftBillItems.map((item, index) => {
     const product = state.products.find((entry) => String(entry.id) === String(item.product_id));
-    const tax = Number(product?.gst_rate ?? item.gst_rate ?? 0);
-    const lineTotal = Number(item.qty || 0) * Number(item.unit_price || 0) * (1 + tax / 100);
+    const tax = Number(item.gst_rate ?? product?.gst_rate ?? 0);
+    const discPct = Number(item.discount_pct || 0);
+    const lineNet = Number(item.qty || 0) * Number(item.unit_price || 0) * (1 - discPct / 100);
+    const lineTotal = lineNet * (1 + tax / 100);
     return `<tr class="invoice-item-row-card">
       <td data-label="No.">${index + 1}</td>
       <td data-label="Item"><strong>${esc(product?.name || item.item_name || "Item")}</strong><small>${esc(product?.sku || item.sku || "")}</small></td>
@@ -753,11 +911,12 @@ export function renderBillItemRows() {
       <td data-label="Stock">${product?.available_qty ?? "—"} ${esc(product?.unit || item.unit || "")}</td>
       <td data-label="Qty"><input aria-label="Quantity for item ${index + 1}" type="number" min="1" value="${Number(item.qty || 1)}" oninput="updateDraftBillItem(${index}, 'qty', this.value)" /></td>
       <td data-label="Rate"><input aria-label="Price for item ${index + 1}" type="number" min="0" step="0.01" value="${Number(item.unit_price || 0)}" oninput="updateDraftBillItem(${index}, 'unit_price', this.value)" /></td>
-      <td data-label="Tax">${tax}%</td>
+      <td data-label="Disc %"><input aria-label="Discount percent for item ${index + 1}" type="number" min="0" max="100" step="0.5" style="width:62px;" value="${discPct}" oninput="updateDraftBillItem(${index}, 'discount_pct', this.value)" /></td>
+      <td data-label="Tax %"><input aria-label="GST rate for item ${index + 1}" type="number" min="0" max="28" step="0.5" style="width:58px;" value="${tax}" oninput="updateDraftBillItem(${index}, 'gst_rate', this.value)" /></td>
       <td data-label="Amount" class="num" id="invoice-line-total-${index}">${fmtINR(lineTotal)}</td>
       <td data-label=""><button class="icon-action" type="button" aria-label="Remove ${esc(product?.name || item.item_name || "item")}" onclick="draftBillItems.splice(${index},1);renderCreateBillModal()">×</button></td>
     </tr>`;
-  }).join("") || `<tr><td colspan="9" class="invoice-empty">Add an item to start this invoice.</td></tr>`;
+  }).join("") || `<tr><td colspan="10" class="invoice-empty">Add an item to start this invoice.</td></tr>`;
   const subtotal = document.getElementById("invoice-subtotal");
   if (subtotal) subtotal.textContent = fmtINR(getDraftBillTotals().subtotal);
 }
@@ -782,6 +941,16 @@ export function renderCreateBillModal() {
   const invoiceHeading = editing ? "Edit Sales Invoice" : "Create Sales Invoice";
   const aiEnabled = isAiScanEnabled();
   const defDays = getDefaultDueDays();
+  const canSaveBill = Boolean(String(draftBillForm.customer_name || "").trim());
+  const splitRows = (draftBillForm.split_payments || []).map((row, idx) => `
+    <div class="split-pay-row">
+      <select onchange="updateBillSplitPayment(${idx}, 'mode', this.value)">
+        ${["Cash", "UPI", "Bank Transfer", "Card", "Cheque"].map((m) => `<option ${row.mode === m ? "selected" : ""}>${m}</option>`).join("")}
+      </select>
+      <input type="number" min="0" step="0.01" value="${Number(row.amount || 0)}" oninput="updateBillSplitPayment(${idx}, 'amount', this.value)" placeholder="Amount ₹" />
+      <button type="button" class="icon-action" aria-label="Remove payment row" onclick="removeBillSplitPayment(${idx})">×</button>
+    </div>
+  `).join("");
   document.getElementById("modal-root").innerHTML = `
     <div class="invoice-editor-screen ${previewClass}">
       <form id="invoice-edit-form" onsubmit="submitBill(event)">
@@ -795,7 +964,7 @@ export function renderCreateBillModal() {
             </label>
           </div>
           <div class="invoice-editor-mode"><button type="button" class="${!createBillPreview ? "active" : ""}" onclick="setCreateBillPreview(false)">Edit Mode</button><button type="button" class="${createBillPreview ? "active" : ""}" onclick="setCreateBillPreview(true)">Preview Mode</button></div>
-          <div class="invoice-editor-actions">${editing ? "" : `<button type="button" class="btn btn-outline" onclick="submitBill(null, true)">Save &amp; New</button>`}<button type="submit" class="btn btn-primary">${editing ? "Update Invoice" : "Save Invoice"}</button></div>
+          <div class="invoice-editor-actions">${editing ? "" : `<button id="btn-save-new-bill" type="button" class="btn btn-outline" ${!canSaveBill ? "disabled" : ""} onclick="submitBill(null, true)">Save &amp; New</button>`}<button id="btn-save-bill" type="submit" class="btn btn-primary" ${!canSaveBill ? "disabled" : ""}>${editing ? "Update Invoice" : "Save Invoice"}</button></div>
         </header>
         <div class="invoice-editor-body">
           <aside class="invoice-editor-rail">
@@ -823,7 +992,7 @@ export function renderCreateBillModal() {
                         <div id="b-party-combo-list" class="party-combo-dropdown"></div>
                       </div>
                     </div>
-                    <div class="field"><label>Customer / Business Name *</label><input id="b-cname" required value="${esc(draftBillForm.customer_name)}" oninput="updateBillDraft('customer_name', this.value)" /></div>
+                      <div class="field"><label>Customer / Business Name *</label><input id="b-cname" required value="${esc(draftBillForm.customer_name)}" oninput="updateBillDraft('customer_name', this.value)" /><small id="bill-party-guard-hint" style="color:#dc2626;font-size:11px;display:${canSaveBill ? "none" : "block"};margin-top:4px;">Select or enter a party name to enable Save.</small></div>
                     <div class="field"><label>Phone</label><input id="b-cphone" value="${esc(draftBillForm.customer_phone)}" oninput="updateBillDraft('customer_phone', this.value)" /></div>
                     <div class="field"><label>GSTIN (auto-marks B2B)</label><input id="b-cgstin" value="${esc(draftBillForm.customer_gstin)}" oninput="updateBillDraft('customer_gstin', this.value)" /></div>
                     <div class="field"><label>State</label><input id="b-cstate" value="${esc(draftBillForm.customer_state)}" oninput="updateBillDraft('customer_state', this.value)" /></div>
@@ -844,12 +1013,22 @@ export function renderCreateBillModal() {
                       </select>
                     </div>
                     <div class="field" style="grid-column:1 / -1;"><label>Due date</label><input id="b-due" type="date" value="${esc(draftBillForm.due_date)}" onchange="updateBillDraft('due_date', this.value)" /></div>
+                    <div class="field" style="grid-column:1 / -1;">
+                      <label style="display:flex;align-items:center;gap:6px;cursor:pointer;"><input type="checkbox" ${draftBillForm.repeat_enabled ? "checked" : ""} onchange="draftBillForm.repeat_enabled=this.checked;renderCreateBillModal()" /> Repeat this Invoice automatically</label>
+                      ${draftBillForm.repeat_enabled ? `<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px;">
+                        <input type="number" min="1" style="width:70px;" value="${Number(draftBillForm.repeat_every_n || 1)}" oninput="draftBillForm.repeat_every_n=Math.max(1,parseInt(this.value||1,10))" />
+                        <select onchange="draftBillForm.repeat_unit=this.value">
+                          ${["Days", "Weeks", "Months"].map((u) => `<option ${draftBillForm.repeat_unit === u ? "selected" : ""}>${u}</option>`).join("")}
+                        </select>
+                        <input type="date" title="Repeat ends on" value="${esc(draftBillForm.repeat_end_date || "")}" onchange="draftBillForm.repeat_end_date=this.value" />
+                      </div>` : ""}
+                    </div>
                   </div>
                 </section>
               </div>
               <section class="invoice-editor-card invoice-items-card">
                 <div class="invoice-section-heading"><div><small>Items</small><h2>Invoice items</h2></div><div class="invoice-item-actions"><button type="button" class="btn btn-outline" onclick="openAddSkuModal(true, '${billType}')">+ New SKU</button><button type="button" class="btn btn-primary" onclick="openBillItemPicker()">+ Add Item</button></div></div>
-                <div class="table-wrap"><table class="invoice-editor-items"><thead><tr><th>No.</th><th>Item</th><th>HSN</th><th>Available</th><th>Qty</th><th>Price / Item</th><th>Tax</th><th class="num">Amount</th><th></th></tr></thead><tbody id="invoice-item-rows"></tbody></table></div>
+                <div class="table-wrap"><table class="invoice-editor-items"><thead><tr><th>No.</th><th>Item</th><th>HSN</th><th>Available</th><th>Qty</th><th>Price / Item</th><th>Disc %</th><th>Tax %</th><th class="num">Amount</th><th></th></tr></thead><tbody id="invoice-item-rows"></tbody></table></div>
                 <div class="invoice-item-footer"><button type="button" class="btn btn-sm btn-outline" onclick="openBillItemPicker()">+ Add another item</button><span>${itemTotal} item${itemTotal === 1 ? "" : "s"}</span></div>
               </section>
               <section class="invoice-editor-lower">
@@ -859,16 +1038,42 @@ export function renderCreateBillModal() {
                   <div class="invoice-cost-fields">
                     <label>Delivery cost <span>₹</span><input type="number" min="0" step="0.01" value="${Number(draftBillForm.delivery_cost || 0)}" oninput="updateBillDraft('delivery_cost', this.value)" /></label>
                     <label>Label printing cost <span>₹</span><input type="number" min="0" step="0.01" value="${Number(draftBillForm.label_printing_cost || 0)}" oninput="updateBillDraft('label_printing_cost', this.value)" /></label>
-                    <label>Additional charges <span>₹</span><input type="number" min="0" step="0.01" value="${Number(draftBillForm.additional_charges || 0)}" oninput="updateBillDraft('additional_charges', this.value)" /></label>
-                    <label>Discount <span>₹</span><input type="number" min="0" step="0.01" value="${Number(draftBillForm.discount_amount || 0)}" oninput="updateBillDraft('discount_amount', this.value)" /></label>
+                    <label style="grid-column:1 / -1;">
+                      <span style="display:flex;justify-content:space-between;align-items:center;width:100%;margin-bottom:4px;"><span>Additional charges</span><select aria-label="Additional charge GST" style="width:auto;padding:2px 6px;font-size:11.5px;" onchange="draftBillForm.additional_charge_gst_rate=Number(this.value||0);refreshBillSummary()">${[0, 5, 12, 18, 28].map((r) => `<option value="${r}" ${Number(draftBillForm.additional_charge_gst_rate || 0) === r ? "selected" : ""}>GST ${r}%</option>`).join("")}</select></span>
+                      <div style="display:flex;gap:6px;width:100%;">
+                        <input style="flex:1;" placeholder="Charge label" value="${esc(draftBillForm.additional_charge_label || "Additional Charges")}" oninput="draftBillForm.additional_charge_label=this.value" />
+                        <input style="width:95px;" type="number" min="0" step="0.01" value="${Number(draftBillForm.additional_charges || 0)}" oninput="updateBillDraft('additional_charges', this.value)" />
+                      </div>
+                    </label>
+                    <label style="grid-column:1 / -1;">
+                      <span style="display:flex;justify-content:space-between;align-items:center;width:100%;margin-bottom:4px;">
+                        <span>Invoice Discount ₹</span>
+                        <span class="tax-mode-pill">
+                          <button type="button" class="${draftBillForm.discount_mode === "BEFORE_TAX" ? "active" : ""}" onclick="draftBillForm.discount_mode='BEFORE_TAX';renderCreateBillModal()">Before Tax</button>
+                          <button type="button" class="${draftBillForm.discount_mode !== "BEFORE_TAX" ? "active" : ""}" onclick="draftBillForm.discount_mode='AFTER_TAX';renderCreateBillModal()">After Tax</button>
+                        </span>
+                      </span>
+                      <input type="number" min="0" step="0.01" value="${Number(draftBillForm.discount_amount || 0)}" oninput="updateBillDraft('discount_amount', this.value)" />
+                    </label>
                   </div>
-                  <div class="invoice-payment-tools" style="margin:6px 0 8px;">
-                    <label><input type="checkbox" ${draftBillForm.auto_round_off ? "checked" : ""} onchange="draftBillForm.auto_round_off=this.checked;refreshBillSummary()" /> Auto Round Off</label>
-                    <strong id="invoice-round-off" style="font-size:12.5px;">₹0.00</strong>
+                  <div class="invoice-payment-tools" style="margin:6px 0 8px;flex-wrap:wrap;gap:6px;">
+                    <label><input type="checkbox" ${draftBillForm.auto_round_off ? "checked" : ""} onchange="draftBillForm.auto_round_off=this.checked;renderCreateBillModal()" /> Auto Round Off</label>
+                    ${!draftBillForm.auto_round_off ? `<span style="display:inline-flex;gap:4px;align-items:center;">
+                      <select style="padding:2px 6px;font-size:11.5px;" onchange="draftBillForm.round_off_dir=this.value;refreshBillSummary()">
+                        <option value="ADD" ${draftBillForm.round_off_dir !== "REDUCE" ? "selected" : ""}>+ Add</option>
+                        <option value="REDUCE" ${draftBillForm.round_off_dir === "REDUCE" ? "selected" : ""}>− Reduce</option>
+                      </select>
+                      <input type="number" min="0" step="0.01" style="width:74px;padding:3px 6px;" value="${Math.abs(Number(draftBillForm.round_off || 0))}" oninput="draftBillForm.round_off=this.value;refreshBillSummary()" />
+                    </span>` : `<strong id="invoice-round-off" style="font-size:12.5px;">₹0.00</strong>`}
                   </div>
                   <div class="invoice-total-row"><span>Subtotal</span><strong id="invoice-subtotal">₹0.00</strong></div><div class="invoice-total-row"><span>Tax</span><strong id="invoice-tax-total">₹0.00</strong></div><div class="invoice-total-row invoice-grand-row"><span>Total Amount</span><strong id="invoice-grand-total">₹0.00</strong></div>
-                  <label class="invoice-payment-label">Amount received</label><div class="invoice-payment-row"><span>₹</span><input id="b-amount-received" type="number" min="0" step="0.01" value="${Number(draftBillForm.amount_received || 0)}" oninput="updateBillDraft('amount_received', this.value)" /><select id="b-payment-mode" onchange="updateBillDraft('payment_mode', this.value)"><option ${draftBillForm.payment_mode === "Cash" ? "selected" : ""}>Cash</option><option ${draftBillForm.payment_mode === "UPI" ? "selected" : ""}>UPI</option><option ${draftBillForm.payment_mode === "Bank Transfer" ? "selected" : ""}>Bank Transfer</option><option ${draftBillForm.payment_mode === "Card" ? "selected" : ""}>Card</option><option ${draftBillForm.payment_mode === "Cheque" ? "selected" : ""}>Cheque</option></select></div>
-                  <div class="invoice-payment-tools"><label><input type="checkbox" ${draftBillForm.mark_fully_paid ? "checked" : ""} onchange="draftBillForm.mark_fully_paid=this.checked;if(this.checked)document.getElementById('b-amount-received').value=getDraftBillTotals().total.toFixed(2);else document.getElementById('b-amount-received').value='0';draftBillForm.amount_received=document.getElementById('b-amount-received').value;refreshBillSummary()" /> Mark as fully paid</label></div>
+                  <div style="display:flex;justify-content:space-between;align-items:center;margin-top:8px;">
+                    <label class="invoice-payment-label" style="margin:0;">Amount received</label>
+                    <button type="button" class="btn btn-sm btn-outline" onclick="toggleSplitPayment()">${draftBillForm.use_split_payments ? "Single Mode" : "+ Split Payment"}</button>
+                  </div>
+                  ${draftBillForm.use_split_payments ? `<div class="split-pay-rows">${splitRows}<button type="button" class="btn btn-sm btn-outline" onclick="addBillSplitPayment()">+ Add Payment Mode</button></div>` : ""}
+                  <div class="invoice-payment-row" style="${draftBillForm.use_split_payments ? "margin-top:6px;opacity:.75;" : ""}"><span>₹</span><input id="b-amount-received" type="number" min="0" step="0.01" ${draftBillForm.use_split_payments ? "readonly" : ""} value="${Number(draftBillForm.amount_received || 0)}" oninput="updateBillDraft('amount_received', this.value)" /><select id="b-payment-mode" ${draftBillForm.use_split_payments ? "disabled" : ""} onchange="updateBillDraft('payment_mode', this.value)"><option ${draftBillForm.payment_mode === "Cash" ? "selected" : ""}>Cash</option><option ${draftBillForm.payment_mode === "UPI" ? "selected" : ""}>UPI</option><option ${draftBillForm.payment_mode === "Bank Transfer" ? "selected" : ""}>Bank Transfer</option><option ${draftBillForm.payment_mode === "Card" ? "selected" : ""}>Card</option><option ${draftBillForm.payment_mode === "Cheque" ? "selected" : ""}>Cheque</option></select></div>
+                  ${!draftBillForm.use_split_payments ? `<div class="invoice-payment-tools"><label><input type="checkbox" ${draftBillForm.mark_fully_paid ? "checked" : ""} onchange="draftBillForm.mark_fully_paid=this.checked;if(this.checked)document.getElementById('b-amount-received').value=getDraftBillTotals().total.toFixed(2);else document.getElementById('b-amount-received').value='0';draftBillForm.amount_received=document.getElementById('b-amount-received').value;refreshBillSummary()" /> Mark as fully paid</label></div>` : ""}
                   <div class="invoice-total-row invoice-balance-row"><span>Balance Amount</span><strong id="invoice-balance">₹0.00</strong></div>
                 </aside>
               </section>`}
@@ -940,6 +1145,34 @@ export async function runSalesScan() {
   }
 }
 
+export function toggleSplitPayment() {
+  draftBillForm.use_split_payments = !draftBillForm.use_split_payments;
+  if (draftBillForm.use_split_payments && !(draftBillForm.split_payments || []).length) {
+    const firstAmt = Number(draftBillForm.amount_received || 0) || getDraftBillTotals().total;
+    draftBillForm.split_payments = [{ mode: draftBillForm.payment_mode || "Cash", amount: Number(firstAmt.toFixed(2)) }];
+  }
+  renderCreateBillModal();
+}
+
+export function addBillSplitPayment() {
+  draftBillForm.split_payments = draftBillForm.split_payments || [];
+  draftBillForm.split_payments.push({ mode: "UPI", amount: 0 });
+  renderCreateBillModal();
+}
+
+export function removeBillSplitPayment(idx) {
+  (draftBillForm.split_payments || []).splice(idx, 1);
+  if (!draftBillForm.split_payments.length) draftBillForm.use_split_payments = false;
+  renderCreateBillModal();
+}
+
+export function updateBillSplitPayment(idx, key, val) {
+  const row = (draftBillForm.split_payments || [])[idx];
+  if (!row) return;
+  row[key] = key === "amount" ? Number(val || 0) : val;
+  refreshBillSummary();
+}
+
 export function setCreateBillPreview(val) {
   createBillPreview = Boolean(val);
   renderCreateBillModal();
@@ -980,13 +1213,15 @@ export async function submitBill(e, saveAndNew = false) {
         unit: p?.unit || it.unit || "Unit",
         qty: it.qty,
         unit_price: price,
-        gst_rate: Number(p?.gst_rate ?? it.gst_rate ?? 0),
+        discount_pct: Number(it.discount_pct || 0),
+        gst_rate: Number(it.gst_rate ?? p?.gst_rate ?? 0),
       };
     });
     if (!items.length) throw new Error("Add at least one item before saving the invoice.");
     if (!String(draftBillForm.customer_name || "").trim()) throw new Error("Enter a customer name before saving the invoice.");
     const totals = getDraftBillTotals();
     const total = totals.total;
+    const rawSplit = draftBillForm.use_split_payments ? (draftBillForm.split_payments || []).filter((r) => Number(r.amount || 0) > 0) : [];
     const amountReceived = Math.min(total, Math.max(0, Number(draftBillForm.amount_received || 0)));
     const paymentStatus = amountReceived >= total && total > 0 ? "PAID" : amountReceived > 0 ? "PARTIAL" : "UNPAID";
     const payload = {
@@ -999,15 +1234,21 @@ export async function submitBill(e, saveAndNew = false) {
       customer_address: draftBillForm.customer_address,
       bill_date: draftBillForm.bill_date,
       due_date: draftBillForm.due_date,
+      payment_terms_days: draftBillForm.payment_terms_days === "custom" ? null : parseInt(draftBillForm.payment_terms_days || getDefaultDueDays(), 10),
       delivery_cost: parseFloat(draftBillForm.delivery_cost || 0),
       label_printing_cost: parseFloat(draftBillForm.label_printing_cost || 0),
       additional_charges: parseFloat(draftBillForm.additional_charges || 0),
+      additional_charge_label: draftBillForm.additional_charge_label || "Additional Charges",
+      additional_charge_gst_rate: Number(draftBillForm.additional_charge_gst_rate || 0),
       discount_amount: parseFloat(draftBillForm.discount_amount || 0),
+      discount_mode: draftBillForm.discount_mode || "AFTER_TAX",
       round_off: totals.roundOff,
       auto_round_off: Boolean(draftBillForm.auto_round_off),
       amount_received: amountReceived,
       payment_status: paymentStatus,
-      payment_mode: draftBillForm.payment_mode || "Cash",
+      payment_mode: rawSplit.length > 1 ? "Split" : rawSplit.length === 1 ? rawSplit[0].mode : (draftBillForm.payment_mode || "Cash"),
+      payment_breakdown: rawSplit.length ? rawSplit : null,
+      repeat_config: draftBillForm.repeat_enabled ? { enabled: true, every_n: Number(draftBillForm.repeat_every_n || 1), unit: draftBillForm.repeat_unit || "Months", end_date: draftBillForm.repeat_end_date || "" } : null,
       notes: draftBillForm.notes,
       items,
     };
@@ -1056,74 +1297,143 @@ export async function submitBill(e, saveAndNew = false) {
 }
 
 export function renderQuotations() {
-  const rows = state.quotations
+  const filter = state.quoteFilter || "ALL";
+  const allQuotes = state.quotations || [];
+  const filtered = allQuotes.filter((q) => filter === "ALL" || String(q.status || "OPEN").toUpperCase() === filter);
+  const rows = filtered
     .map(
-      (q) => `
+      (q) => {
+        const st = String(q.status || "OPEN").toUpperCase();
+        const badgeCls = st === "CONVERTED" ? "badge-paid" : st === "CLOSED" ? "badge-unpaid" : "badge-sent";
+        return `
       <tr>
-        <td><strong>${esc(q.quote_number)}</strong><br><small>${esc(q.quote_date)}</small></td>
+        <td><strong>${esc(q.quote_number)}</strong><br><small>${esc(q.quote_date)}${q.valid_until ? ` · Valid ${esc(q.valid_until)}` : ""}</small></td>
         <td>${esc(q.customer_company || q.customer_name)}<br><small>${esc(q.customer_phone)}</small></td>
         <td><span class="badge ${q.quote_type === "B2B" ? "badge-b2b" : "badge-b2c"}">${esc(q.quote_type)}</span></td>
         <td class="num"><strong>${fmtINR(q.grand_total)}</strong></td>
-        <td><span class="badge badge-sent">${esc(q.status)}</span></td>
-        <td>
+        <td><span class="badge ${badgeCls}">${esc(st)}</span></td>
+        <td style="display:flex;gap:6px;flex-wrap:wrap;">
           <button class="btn btn-sm btn-outline" onclick="window.location.hash='#/view/quote/${esc(q.public_token)}'">View/Print</button>
           <button class="btn btn-sm btn-outline" onclick="copyLink('quote','${esc(q.public_token)}')">Copy Link</button>
-          ${q.status !== "CONVERTED" ? `<button class="btn btn-sm btn-primary" onclick="convertQuote(${q.id})">Convert to Bill</button>` : ""}
+          ${st === "OPEN" ? `<button class="btn btn-sm btn-primary" onclick="convertQuote(${q.id})">Convert to Bill</button><button class="btn btn-sm btn-outline" onclick="updateQuoteStatus(${q.id}, 'CLOSED')">Close</button>` : ""}
         </td>
-      </tr>`
+      </tr>`;
+      }
     )
     .join("");
   return `
     <div class="topbar">
-      <h2>Custom Quotations (${state.quotations.length})</h2>
-      <button class="btn btn-primary" onclick="openCreateQuoteModal()">+ New Quotation</button>
+      <h2>Quotation / Estimate (${allQuotes.length})</h2>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+        <select class="invoice-filter" onchange="state.quoteFilter=this.value;triggerRender()">
+          <option value="ALL" ${filter === "ALL" ? "selected" : ""}>Show All (${allQuotes.length})</option>
+          <option value="OPEN" ${filter === "OPEN" ? "selected" : ""}>Show Open</option>
+          <option value="CONVERTED" ${filter === "CONVERTED" ? "selected" : ""}>Converted</option>
+          <option value="CLOSED" ${filter === "CLOSED" ? "selected" : ""}>Closed</option>
+        </select>
+        <button class="btn btn-primary" onclick="openCreateQuoteModal()">+ Create Quotation</button>
+      </div>
     </div>
     <div class="card">
       <div class="table-wrap">
         <table>
-          <thead><tr><th>Quote #</th><th>Customer</th><th>Type</th><th class="num">Total</th><th>Status</th><th>Actions</th></tr></thead>
-          <tbody>${rows || `<tr><td colspan="6" style="color:#64748b;">No quotations yet.</td></tr>`}</tbody>
+          <thead><tr><th>Quote #</th><th>Party Name</th><th>Type</th><th class="num">Total</th><th>Status</th><th>Actions</th></tr></thead>
+          <tbody>${rows || `<tr><td colspan="6" style="color:#64748b;">No quotations match this filter.</td></tr>`}</tbody>
         </table>
       </div>
     </div>`;
 }
 
+function renderQuoteItemRows() {
+  const host = document.getElementById("q-items-rows");
+  if (!host) return;
+  const prodOpts = (state.products || []).map((p) => `<option value="${p.id}">${esc(p.sku)} — ${esc(p.name)} (₹${p.b2c_price || p.b2b_price})</option>`).join("");
+  host.innerHTML = draftQuoteItems.map((it, idx) => `
+    <tr>
+      <td><select onchange="updateQuoteItemRow(${idx}, 'product_id', this.value)">${prodOpts.replace(`value="${it.product_id}"`, `value="${it.product_id}" selected`)}</select></td>
+      <td><input type="number" min="1" value="${Number(it.qty || 1)}" style="width:70px;" oninput="updateQuoteItemRow(${idx}, 'qty', this.value)" /></td>
+      <td><input type="number" min="0" step="0.01" value="${Number(it.unit_price || 0)}" style="width:95px;" oninput="updateQuoteItemRow(${idx}, 'unit_price', this.value)" /></td>
+      <td><button type="button" class="icon-action" onclick="removeQuoteItemRow(${idx})">×</button></td>
+    </tr>`).join("");
+}
+
+export function addQuoteItemRow() {
+  const first = (state.products || [])[0];
+  if (!first) { toast("Add at least one SKU to Inventory first.", true); return; }
+  draftQuoteItems.push({ product_id: first.id, qty: 1, unit_price: Number(first.b2c_price || first.b2b_price || 0) });
+  renderQuoteItemRows();
+}
+
+export function updateQuoteItemRow(idx, key, val) {
+  const row = draftQuoteItems[idx];
+  if (!row) return;
+  if (key === "product_id") {
+    const p = (state.products || []).find((x) => String(x.id) === String(val));
+    row.product_id = val;
+    if (p) row.unit_price = Number(p.b2c_price || p.b2b_price || 0);
+    renderQuoteItemRows();
+  } else {
+    row[key] = Number(val || 0);
+  }
+}
+
+export function removeQuoteItemRow(idx) {
+  if (draftQuoteItems.length <= 1) return;
+  draftQuoteItems.splice(idx, 1);
+  renderQuoteItemRows();
+}
+
+export function setQuoteValidityDays(days) {
+  const el = document.getElementById("q-valid");
+  if (!el) return;
+  const dt = new Date();
+  dt.setDate(dt.getDate() + Math.max(0, parseInt(days || 30, 10)));
+  el.value = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, "0")}-${String(dt.getDate()).padStart(2, "0")}`;
+}
+
 export function openCreateQuoteModal() {
-  const prodOpts = state.products.map((p) => `<option value="${p.id}">${esc(p.sku)} — ${esc(p.name)} (₹${p.b2c_price || p.b2b_price})</option>`).join("");
+  const first = (state.products || [])[0];
+  draftQuoteItems = first ? [{ product_id: first.id, qty: 1, unit_price: Number(first.b2c_price || first.b2b_price || 0) }] : [];
+  const defaultValid = addDaysToIso(`${new Date().getFullYear()}-${String(new Date().getMonth() + 1).padStart(2, "0")}-${String(new Date().getDate()).padStart(2, "0")}`, 30);
   openModal(
-    "Create Custom Quotation (Any Customer)",
+    "Create Quotation / Estimate",
     `<form onsubmit="submitQuote(event)">
        <div class="form-grid">
-         <div class="field"><label>Customer Name *</label><input id="q-cname" required /></div>
+         <div class="field"><label>Party / Customer Name *</label><input id="q-cname" required /></div>
          <div class="field"><label>Company (Optional)</label><input id="q-comp" /></div>
          <div class="field"><label>Phone</label><input id="q-phone" /></div>
          <div class="field"><label>GSTIN (Optional — auto-marks B2B)</label><input id="q-gstin" /></div>
-         <div class="field"><label>Valid Until</label><input id="q-valid" type="date" /></div>
+         <div class="field"><label>Validity Days</label><input id="q-valid-days" type="number" min="1" value="30" oninput="setQuoteValidityDays(this.value)" /></div>
+         <div class="field"><label>Valid Until</label><input id="q-valid" type="date" value="${defaultValid}" /></div>
        </div>
-       <div class="form-grid">
-         <div class="field"><label>Product</label><select id="q-prod">${prodOpts}</select></div>
-         <div class="field"><label>Qty</label><input id="q-qty" type="number" min="1" value="10" /></div>
-         <div class="field"><label>Custom Unit Price (₹, optional)</label><input id="q-price" type="number" step="0.01" placeholder="Uses catalog price if blank" /></div>
+       <div style="display:flex;justify-content:space-between;align-items:center;margin:10px 0 6px;">
+         <strong>Line Items</strong>
+         <button type="button" class="btn btn-sm btn-outline" onclick="addQuoteItemRow()">+ Add Item</button>
        </div>
-       <div class="form-grid">
+       <div class="table-wrap"><table><thead><tr><th>Product</th><th>Qty</th><th>Unit Price (₹)</th><th></th></tr></thead><tbody id="q-items-rows"></tbody></table></div>
+       <div class="form-grid" style="margin-top:10px;">
          <div class="field"><label>Delivery Cost (₹)</label><input id="q-deliv" type="number" step="0.01" value="0" /></div>
-         <div class="field"><label>One-Time Label Printing Cost (₹)</label><input id="q-label" type="number" step="0.01" value="0" /></div>
+         <div class="field"><label>Label Printing Cost (₹)</label><input id="q-label" type="number" step="0.01" value="0" /></div>
+         <div class="field"><label>Additional Charges (₹)</label><input id="q-extra" type="number" step="0.01" value="0" /></div>
+         <div class="field"><label>Discount (₹)</label><input id="q-disc" type="number" step="0.01" value="0" /></div>
        </div>
        <div class="field"><label>Notes</label><input id="q-notes" placeholder="Payment terms, delivery schedule, etc." /></div>
        <button class="btn btn-primary" type="submit">Create &amp; Share Quotation</button>
      </form>`
   );
+  renderQuoteItemRows();
 }
 
 export async function submitQuote(e) {
   e.preventDefault();
   try {
-    const pid = document.getElementById("q-prod").value;
-    const p = state.products.find((x) => String(x.id) === String(pid));
-    if (!p) throw new Error("Add at least one SKU to Inventory before creating a quotation.");
-    const customPrice = document.getElementById("q-price").value;
+    if (!draftQuoteItems.length) throw new Error("Add at least one SKU to Inventory before creating a quotation.");
     const gstin = document.getElementById("q-gstin").value.trim();
-    const uPrice = customPrice ? parseFloat(customPrice) : Number(gstin ? (p.b2b_price || p.b2c_price) : (p.b2c_price || p.b2b_price));
+    const items = draftQuoteItems.map((row) => {
+      const p = state.products.find((x) => String(x.id) === String(row.product_id));
+      if (!p) throw new Error("Select a valid product for every row.");
+      return { product_id: p.id, sku: p.sku, item_name: p.name, unit: p.unit, qty: Math.max(1, parseInt(row.qty || 1, 10)), unit_price: Number(row.unit_price || 0), gst_rate: p.gst_rate };
+    });
     const res = await api("/api/quotations", {
       method: "POST",
       body: JSON.stringify({
@@ -1132,15 +1442,29 @@ export async function submitQuote(e) {
         customer_phone: document.getElementById("q-phone").value,
         customer_gstin: gstin,
         quote_type: gstin ? "B2B" : "B2C",
+        validity_days: parseInt(document.getElementById("q-valid-days")?.value || 30, 10),
         valid_until: document.getElementById("q-valid").value,
         delivery_cost: parseFloat(document.getElementById("q-deliv").value || 0),
         label_printing_cost: parseFloat(document.getElementById("q-label").value || 0),
+        additional_charges: parseFloat(document.getElementById("q-extra")?.value || 0),
+        discount_amount: parseFloat(document.getElementById("q-disc")?.value || 0),
         notes: document.getElementById("q-notes").value,
-        items: [{ product_id: p.id, sku: p.sku, item_name: p.name, unit: p.unit, qty: parseInt(document.getElementById("q-qty").value || 1, 10), unit_price: uPrice, gst_rate: p.gst_rate }],
+        items,
       }),
     });
     closeModal();
     toast(`Quotation ${res.quote_number} created!`);
+    await triggerLoadAll();
+    triggerRender();
+  } catch (err) {
+    toast(err.message, true);
+  }
+}
+
+export async function updateQuoteStatus(qid, status) {
+  try {
+    await api(`/api/quotations/${qid}/status`, { method: "POST", body: JSON.stringify({ status }) });
+    toast(`Quotation marked ${status}`);
     await triggerLoadAll();
     triggerRender();
   } catch (err) {

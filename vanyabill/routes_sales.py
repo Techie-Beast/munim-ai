@@ -32,6 +32,136 @@ def resolve_bill_type(body: dict) -> str:
     return "B2B" if gstin else "B2C"
 
 
+def compute_voucher_totals(body: dict, resolved_items: list[dict], is_interstate: bool) -> dict:
+    """Shared GST, Before/After-Tax discount, taxable additional charges, and round-off engine."""
+    discount_mode = (body.get("discount_mode") or "AFTER_TAX").strip().upper()
+    if discount_mode not in ("BEFORE_TAX", "AFTER_TAX"):
+        discount_mode = "AFTER_TAX"
+    inv_discount = round(max(0.0, float(body.get("discount_amount") or 0)), 2)
+
+    line_nets = []
+    line_item_discs = []
+    for it in resolved_items:
+        qty = int(it["qty"])
+        u_price = float(it["unit_price"])
+        raw_sub = round(qty * u_price, 2)
+        d_pct = max(0.0, min(100.0, float(it.get("discount_pct") or 0)))
+        exp_disc = float(it.get("discount_amount") or 0)
+        if exp_disc > 0:
+            item_disc = round(min(raw_sub, exp_disc), 2)
+        elif d_pct > 0:
+            item_disc = round(raw_sub * d_pct / 100.0, 2)
+        else:
+            item_disc = 0.0
+        line_item_discs.append((raw_sub, item_disc, d_pct))
+        line_nets.append(max(0.0, round(raw_sub - item_disc, 2)))
+
+    total_net = sum(line_nets)
+    parsed_items = []
+    subtotal = 0.0
+    item_gst_sum = 0.0
+
+    remaining_before_tax_disc = min(inv_discount, total_net) if discount_mode == "BEFORE_TAX" else 0.0
+    for idx, it in enumerate(resolved_items):
+        qty = int(it["qty"])
+        u_price = float(it["unit_price"])
+        gst_r = float(it.get("gst_rate") or 0)
+        raw_sub, item_disc, disc_pct = line_item_discs[idx]
+        net_before_inv_disc = line_nets[idx]
+        if discount_mode == "BEFORE_TAX" and inv_discount > 0 and total_net > 0:
+            if idx == len(resolved_items) - 1:
+                inv_row_disc = round(remaining_before_tax_disc, 2)
+            else:
+                inv_row_disc = round(min(remaining_before_tax_disc, inv_discount * (net_before_inv_disc / total_net)), 2)
+                remaining_before_tax_disc = round(remaining_before_tax_disc - inv_row_disc, 2)
+            taxable = max(0.0, round(net_before_inv_disc - inv_row_disc, 2))
+        else:
+            taxable = net_before_inv_disc
+        row_disc = item_disc
+        if disc_pct <= 0 and raw_sub > 0 and row_disc > 0:
+            disc_pct = round((row_disc / raw_sub) * 100.0, 2)
+
+        line_gst = round(taxable * (gst_r / 100.0), 2)
+        line_total = round(net_before_inv_disc + line_gst, 2)
+        subtotal += net_before_inv_disc
+        item_gst_sum += line_gst
+        parsed_items.append({
+            "product_id": it.get("product_id"),
+            "sku": it.get("sku") or "",
+            "item_name": it.get("item_name") or "",
+            "hsn_code": it.get("hsn_code") or "",
+            "unit": it.get("unit") or "Unit",
+            "qty": qty,
+            "unit_price": u_price,
+            "discount_pct": disc_pct,
+            "discount_amount": row_disc,
+            "gst_rate": gst_r,
+            "gst_amount": line_gst,
+            "line_total": line_total,
+        })
+
+    deliv = round(float(body.get("delivery_cost") or 0), 2)
+    label_cost = round(float(body.get("label_printing_cost") or 0), 2)
+    additional = round(float(body.get("additional_charges") or 0), 2)
+    addl_gst_rate = max(0.0, float(body.get("additional_charge_gst_rate") or 0))
+    addl_gst = round(additional * (addl_gst_rate / 100.0), 2)
+
+    subtotal = round(subtotal + (additional if addl_gst_rate > 0 else 0.0), 2)
+    addl_post_tax = 0.0 if addl_gst_rate > 0 else additional
+    gst_total = round(item_gst_sum + addl_gst, 2)
+    igst = round(gst_total, 2) if is_interstate else 0.0
+    cgst = round(gst_total / 2.0, 2) if not is_interstate else 0.0
+    sgst = round(gst_total - cgst, 2) if not is_interstate else 0.0
+
+    raw_grand = round(subtotal + gst_total + deliv + label_cost + addl_post_tax - inv_discount, 2)
+    if body.get("auto_round_off"):
+        round_off = round(round(raw_grand) - raw_grand, 2)
+    else:
+        round_off = round(float(body.get("round_off") or 0), 2)
+    grand = max(0.0, round(raw_grand + round_off, 2))
+    return {
+        "parsed_items": parsed_items,
+        "subtotal": subtotal,
+        "gst_total": gst_total,
+        "cgst": cgst,
+        "sgst": sgst,
+        "igst": igst,
+        "deliv": deliv,
+        "label_cost": label_cost,
+        "additional": additional,
+        "addl_gst_rate": addl_gst_rate,
+        "discount_mode": discount_mode,
+        "discount_amount": inv_discount,
+        "round_off": round_off,
+        "grand": grand,
+    }
+
+
+def _resolve_split_payments(body: dict, grand: float) -> tuple[float, str, str]:
+    breakdown = body.get("payment_breakdown")
+    if isinstance(breakdown, list) and breakdown:
+        clean_rows = []
+        total_rec = 0.0
+        modes = []
+        for row in breakdown:
+            amt = max(0.0, float(row.get("amount") or 0))
+            mode = (row.get("mode") or "Cash").strip() or "Cash"
+            if amt > 0:
+                clean_rows.append({"mode": mode, "amount": round(amt, 2)})
+                total_rec += amt
+                if mode not in modes:
+                    modes.append(mode)
+        if clean_rows:
+            capped = min(grand, round(total_rec, 2))
+            return capped, " + ".join(modes), json.dumps(clean_rows)
+    p_stat = body.get("payment_status") or "UNPAID"
+    amount_received = float(body.get("amount_received") or 0)
+    if p_stat == "PAID" and amount_received <= 0:
+        amount_received = grand
+    capped = min(grand, max(0.0, round(amount_received, 2)))
+    return capped, (body.get("payment_mode") or "Cash"), ""
+
+
 def create_bill_in_tx(conn: sqlite3.Connection, body: dict) -> tuple[int, str, str]:
     bill_type = resolve_bill_type(body)
     items = body.get("items") or []
@@ -49,9 +179,7 @@ def create_bill_in_tx(conn: sqlite3.Connection, body: dict) -> tuple[int, str, s
     pub_tok = secrets.token_urlsafe(12)
     otp = body.get("delivery_otp") or f"{secrets.randbelow(900000) + 100000}"
 
-    subtotal = 0.0
-    gst_total = 0.0
-    parsed_items = []
+    resolved_items = []
     now = now_iso()
 
     for it in items:
@@ -88,31 +216,27 @@ def create_bill_in_tx(conn: sqlite3.Connection, body: dict) -> tuple[int, str, s
             hsn = hsn or prod["hsn_code"]
             unit = unit or prod["unit"]
 
-        line_sub = round(qty * u_price, 2)
-        line_gst = round(line_sub * (gst_r / 100.0), 2)
-        subtotal += line_sub
-        gst_total += line_gst
-        parsed_items.append((pid, sku, iname, hsn, unit, qty, u_price, gst_r, line_gst, round(line_sub + line_gst, 2)))
+        resolved_items.append({
+            "product_id": pid,
+            "sku": sku,
+            "item_name": iname,
+            "hsn_code": hsn,
+            "unit": unit,
+            "qty": qty,
+            "unit_price": u_price,
+            "gst_rate": gst_r,
+            "discount_pct": it.get("discount_pct") or 0,
+            "discount_amount": it.get("discount_amount") or 0,
+        })
 
-    deliv = float(body.get("delivery_cost") or 0)
-    label_cost = float(body.get("label_printing_cost") or 0)
-    additional = float(body.get("additional_charges") or 0)
-    discount = float(body.get("discount_amount") or 0)
-    igst = round(gst_total, 2) if is_interstate else 0.0
-    cgst = round(gst_total / 2.0, 2) if not is_interstate else 0.0
-    sgst = round(gst_total - cgst, 2) if not is_interstate else 0.0
-    raw_grand = round(subtotal + gst_total + deliv + label_cost + additional - discount, 2)
-    if body.get("auto_round_off"):
-        round_off = round(round(raw_grand) - raw_grand, 2)
-    else:
-        round_off = round(float(body.get("round_off") or 0), 2)
-    grand = round(raw_grand + round_off, 2)
+    totals = compute_voucher_totals(body, resolved_items, is_interstate)
+    grand = totals["grand"]
     if body.get("previous_balance") is not None:
         prev_bal = round(float(body.get("previous_balance") or 0), 2)
     else:
         prev_bal = round(
             conn.execute(
-                """SELECT COALESCE(SUM(MAX(0, grand_total - amount_received)), 0)
+                """SELECT COALESCE(SUM(MAX(0, grand_total - amount_received - COALESCE(settlement_discount, 0))), 0)
                    FROM bills
                    WHERE LOWER(customer_name) = LOWER(?)
                      AND payment_status != 'PAID'
@@ -121,25 +245,23 @@ def create_bill_in_tx(conn: sqlite3.Connection, body: dict) -> tuple[int, str, s
             ).fetchone()[0],
             2,
         )
-    p_stat = body.get("payment_status") or "UNPAID"
-    amount_received = float(body.get("amount_received") or 0)
-    if p_stat == "PAID" and amount_received <= 0:
-        amount_received = grand
-    amount_received = min(grand, max(0, amount_received))
+    amount_received, pay_mode, breakdown_json = _resolve_split_payments(body, grand)
     if amount_received >= grand and grand > 0:
         p_stat = "PAID"
     elif amount_received > 0:
         p_stat = "PARTIAL"
     else:
         p_stat = "UNPAID"
-    tot_bal = round(prev_bal + max(0, grand - amount_received), 2)
+    tot_bal = round(prev_bal + max(0.0, grand - amount_received), 2)
 
     bill_date = body.get("bill_date") or today_str()
     due_date = _default_due_date(conn, bill_date, body.get("due_date"))
+    terms_days = int(body.get("payment_terms_days") if body.get("payment_terms_days") is not None else 7)
+    repeat_json = json.dumps(body["repeat_config"]) if isinstance(body.get("repeat_config"), dict) else (body.get("repeat_config_json") or "")
 
     cur = conn.execute(
-        """INSERT INTO bills(bill_number, bill_type, customer_id, customer_name, customer_phone, customer_email, customer_address, customer_gstin, customer_state, bill_date, due_date, subtotal, gst_total, cgst_total, sgst_total, igst_total, delivery_cost, label_printing_cost, discount_amount, additional_charges, round_off, grand_total, previous_balance, total_balance, payment_status, amount_received, payment_mode, status, is_historical, delivery_status, delivery_otp, notes, public_token, order_id, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ACTIVE', 0, 'PENDING', ?, ?, ?, ?, ?)""",
+        """INSERT INTO bills(bill_number, bill_type, customer_id, customer_name, customer_phone, customer_email, customer_address, customer_gstin, customer_state, bill_date, due_date, payment_terms_days, subtotal, gst_total, cgst_total, sgst_total, igst_total, delivery_cost, label_printing_cost, discount_mode, discount_amount, additional_charges, additional_charge_label, additional_charge_gst_rate, round_off, grand_total, previous_balance, total_balance, payment_status, amount_received, payment_mode, payment_breakdown_json, repeat_config_json, status, is_historical, delivery_status, delivery_otp, notes, public_token, order_id, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ACTIVE', 0, 'PENDING', ?, ?, ?, ?, ?)""",
         (
             bill_num,
             bill_type,
@@ -152,22 +274,28 @@ def create_bill_in_tx(conn: sqlite3.Connection, body: dict) -> tuple[int, str, s
             c_state,
             bill_date,
             due_date,
-            round(subtotal, 2),
-            round(gst_total, 2),
-            cgst,
-            sgst,
-            igst,
-            round(deliv, 2),
-            round(label_cost, 2),
-            round(discount, 2),
-            round(additional, 2),
-            round_off,
+            terms_days,
+            totals["subtotal"],
+            totals["gst_total"],
+            totals["cgst"],
+            totals["sgst"],
+            totals["igst"],
+            totals["deliv"],
+            totals["label_cost"],
+            totals["discount_mode"],
+            totals["discount_amount"],
+            totals["additional"],
+            body.get("additional_charge_label") or "",
+            totals["addl_gst_rate"],
+            totals["round_off"],
             grand,
             prev_bal,
             tot_bal,
             p_stat,
-            round(amount_received, 2),
-            body.get("payment_mode") or "Cash",
+            amount_received,
+            pay_mode,
+            breakdown_json,
+            repeat_json,
             otp,
             body.get("notes") or "",
             pub_tok,
@@ -176,11 +304,11 @@ def create_bill_in_tx(conn: sqlite3.Connection, body: dict) -> tuple[int, str, s
         ),
     )
     bid = cur.lastrowid
-    for pid, sku, iname, hsn, unit, qty, up, gr, lg, lt in parsed_items:
+    for it in totals["parsed_items"]:
         conn.execute(
-            """INSERT INTO bill_items(bill_id, product_id, sku, item_name, hsn_code, unit, qty, unit_price, gst_rate, gst_amount, line_total)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-            (bid, pid, sku, iname, hsn, unit, qty, up, gr, lg, lt),
+            """INSERT INTO bill_items(bill_id, product_id, sku, item_name, hsn_code, unit, qty, unit_price, discount_pct, discount_amount, gst_rate, gst_amount, line_total)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (bid, it["product_id"], it["sku"], it["item_name"], it["hsn_code"], it["unit"], it["qty"], it["unit_price"], it["discount_pct"], it["discount_amount"], it["gst_rate"], it["gst_amount"], it["line_total"]),
         )
     return bid, bill_num, pub_tok
 
@@ -322,6 +450,55 @@ def handle_get(handler, conn: sqlite3.Connection, user: dict, path: str, qs: dic
                     "items": invoice_details.get("items") or [],
                 })
         handler.send_json({"bills": bills})
+        return True
+
+    if path.startswith("/api/bills/") and path.endswith("/profit") and len(path.strip("/").split("/")) == 4:
+        if not authorize(handler, user, "view_sales", "reports"):
+            return True
+        bid = int(path.split("/")[3])
+        bill = row_to_dict(conn.execute("SELECT * FROM bills WHERE id = ?", (bid,)).fetchone())
+        if not bill:
+            handler.send_json({"error": "Invoice not found"}, 404)
+            return True
+        items = rows_to_list(conn.execute("SELECT * FROM bill_items WHERE bill_id = ? ORDER BY id", (bid,)).fetchall())
+        cost_rows = []
+        total_cost = 0.0
+        for it in items:
+            unit_cost = 0.0
+            if it.get("product_id"):
+                prow = conn.execute(
+                    "SELECT unit_price FROM purchase_items WHERE product_id = ? ORDER BY id DESC LIMIT 1",
+                    (int(it["product_id"]),),
+                ).fetchone()
+                if prow:
+                    unit_cost = float(prow["unit_price"] or 0)
+            if unit_cost <= 0 and it.get("item_name"):
+                prow = conn.execute(
+                    "SELECT unit_price FROM purchase_items WHERE LOWER(item_name) = LOWER(?) ORDER BY id DESC LIMIT 1",
+                    (it["item_name"],),
+                ).fetchone()
+                if prow:
+                    unit_cost = float(prow["unit_price"] or 0)
+            line_cost = round(int(it["qty"] or 0) * unit_cost, 2)
+            total_cost = round(total_cost + line_cost, 2)
+            cost_rows.append({
+                "item_name": it["item_name"],
+                "qty": it["qty"],
+                "purchase_price": round(unit_cost, 2),
+                "total_cost": line_cost,
+            })
+        sales_excl_addn = round(max(0.0, float(bill["grand_total"] or 0) - float(bill.get("additional_charges") or 0) - float(bill.get("delivery_cost") or 0) - float(bill.get("label_printing_cost") or 0)), 2)
+        tax_payable = round(float(bill.get("gst_total") or 0), 2)
+        net_profit = round(sales_excl_addn - total_cost - tax_payable, 2)
+        handler.send_json({
+            "bill_id": bid,
+            "bill_number": bill["bill_number"],
+            "sales_excl_addn_charges": sales_excl_addn,
+            "total_cost": total_cost,
+            "tax_payable": tax_payable,
+            "net_profit": net_profit,
+            "items": cost_rows,
+        })
         return True
 
     if path.startswith("/api/bills/") and len(path.strip("/").split("/")) == 3:
@@ -502,52 +679,68 @@ def handle_post(handler, conn: sqlite3.Connection, user: dict, path: str, body: 
         try:
             qnum = next_serial(conn, "quote_seq", "QT")
             pub_tok = secrets.token_urlsafe(12)
-            subtotal = 0.0
-            gst_total = 0.0
-            parsed_items = []
-            for it in items:
-                qty = int(it["qty"])
-                u_price = float(it["unit_price"])
-                gst_r = float(it.get("gst_rate") or 0)
-                line_sub = round(qty * u_price, 2)
-                line_gst = round(line_sub * (gst_r / 100.0), 2)
-                subtotal += line_sub
-                gst_total += line_gst
-                parsed_items.append((it.get("product_id"), it.get("sku") or "", it["item_name"], it.get("unit") or "Carton", qty, u_price, gst_r, line_gst, round(line_sub + line_gst, 2)))
-            deliv = float(body.get("delivery_cost") or 0)
-            label_cost = float(body.get("label_printing_cost") or 0)
-            grand = round(subtotal + gst_total + deliv + label_cost, 2)
+            b_state = (conn.execute("SELECT value FROM settings WHERE key='business_state'").fetchone() or {"value": "Haryana"})["value"]
+            c_state = body.get("customer_state") or b_state
+            is_inter = c_state.strip().lower() != b_state.strip().lower()
+            resolved = [{
+                "product_id": it.get("product_id"),
+                "sku": it.get("sku") or "",
+                "item_name": it.get("item_name") or "",
+                "hsn_code": it.get("hsn_code") or "",
+                "unit": it.get("unit") or "Carton",
+                "qty": int(it["qty"]),
+                "unit_price": float(it["unit_price"]),
+                "gst_rate": float(it.get("gst_rate") or 0),
+                "discount_pct": float(it.get("discount_pct") or 0),
+                "discount_amount": float(it.get("discount_amount") or 0),
+            } for it in items]
+            totals = compute_voucher_totals(body, resolved, is_inter)
             qtype = resolve_bill_type({"bill_type": body.get("quote_type"), "customer_gstin": body.get("customer_gstin")})
+            qdate = body.get("quote_date") or today_str()
+            val_days = int(body.get("validity_days") if body.get("validity_days") is not None else 30)
+            valid_until = (body.get("valid_until") or "").strip()
+            if not valid_until and qdate:
+                try:
+                    valid_until = (datetime.strptime(qdate, "%Y-%m-%d") + timedelta(days=val_days)).strftime("%Y-%m-%d")
+                except ValueError:
+                    valid_until = ""
             cur = conn.execute(
-                """INSERT INTO quotations(quote_number, customer_name, customer_company, customer_phone, customer_email, customer_address, customer_gstin, quote_type, quote_date, valid_until, subtotal, gst_total, delivery_cost, label_printing_cost, grand_total, status, notes, public_token, created_at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'SENT', ?, ?, ?)""",
+                """INSERT INTO quotations(quote_number, customer_id, customer_name, customer_company, customer_phone, customer_email, customer_address, customer_gstin, customer_state, quote_type, quote_date, valid_until, validity_days, subtotal, gst_total, delivery_cost, label_printing_cost, discount_mode, discount_amount, additional_charges, round_off, grand_total, status, notes, public_token, created_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'OPEN', ?, ?, ?)""",
                 (
                     qnum,
+                    body.get("customer_id"),
                     body["customer_name"].strip(),
                     body.get("customer_company") or "",
                     body.get("customer_phone") or "",
                     body.get("customer_email") or "",
                     body.get("customer_address") or "",
                     body.get("customer_gstin") or "",
+                    c_state,
                     qtype,
-                    body.get("quote_date") or today_str(),
-                    body.get("valid_until") or "",
-                    round(subtotal, 2),
-                    round(gst_total, 2),
-                    round(deliv, 2),
-                    round(label_cost, 2),
-                    grand,
+                    qdate,
+                    valid_until,
+                    val_days,
+                    totals["subtotal"],
+                    totals["gst_total"],
+                    totals["deliv"],
+                    totals["label_cost"],
+                    totals["discount_mode"],
+                    totals["discount_amount"],
+                    totals["additional"],
+                    totals["round_off"],
+                    totals["grand"],
                     body.get("notes") or "",
                     pub_tok,
                     now_iso(),
                 ),
             )
             qid = cur.lastrowid
-            for pid, sku, iname, unit, qty, up, gr, lg, lt in parsed_items:
+            for it in totals["parsed_items"]:
                 conn.execute(
-                    """INSERT INTO quotation_items(quotation_id, product_id, sku, item_name, unit, qty, unit_price, gst_rate, gst_amount, line_total)
-                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-                    (qid, pid, sku, iname, unit, qty, up, gr, lg, lt),
+                    """INSERT INTO quotation_items(quotation_id, product_id, sku, item_name, hsn_code, unit, qty, unit_price, discount_pct, discount_amount, gst_rate, gst_amount, line_total)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    (qid, it["product_id"], it["sku"], it["item_name"], it["hsn_code"], it["unit"], it["qty"], it["unit_price"], it["discount_pct"], it["discount_amount"], it["gst_rate"], it["gst_amount"], it["line_total"]),
                 )
             conn.execute("COMMIT")
             handler.send_json({"id": qid, "quote_number": qnum, "public_token": pub_tok}, 201)
@@ -555,6 +748,18 @@ def handle_post(handler, conn: sqlite3.Connection, user: dict, path: str, body: 
             if conn.in_transaction:
                 conn.execute("ROLLBACK")
             handler.send_json({"error": str(ex)}, 400)
+        return True
+
+    if path.startswith("/api/quotations/") and path.endswith("/status"):
+        if not authorize(handler, user, "sales"):
+            return True
+        qid = int(path.split("/")[3])
+        new_stat = (body.get("status") or "").strip().upper()
+        if new_stat not in ("OPEN", "CLOSED", "SENT"):
+            handler.send_json({"error": "Invalid quotation status"}, 400)
+            return True
+        conn.execute("UPDATE quotations SET status = ? WHERE id = ?", (new_stat, qid))
+        handler.send_json({"ok": True, "status": new_stat})
         return True
 
     if path.startswith("/api/quotations/") and path.endswith("/convert"):
@@ -593,26 +798,78 @@ def handle_put(handler, conn: sqlite3.Connection, user: dict, path: str, body: d
         if not authorize(handler, user, "sales"):
             return True
         bid = int(path.split("/")[3])
-        bill = conn.execute("SELECT grand_total, amount_received, previous_balance, status FROM bills WHERE id = ?", (bid,)).fetchone()
+        bill = conn.execute("SELECT grand_total, amount_received, settlement_discount, previous_balance, status FROM bills WHERE id = ?", (bid,)).fetchone()
         if not bill:
             handler.send_json({"error": "Invoice not found"}, 404)
             return True
         if (bill["status"] or "ACTIVE") == "CANCELLED":
             handler.send_json({"error": "Cannot record payment on a cancelled invoice"}, 400)
             return True
+        grand = float(bill["grand_total"] or 0)
+        disc = max(0.0, round(float(body.get("discount_amount") if body.get("discount_amount") is not None else (bill["settlement_discount"] or 0)), 2))
         status = body.get("payment_status") or "PAID"
         if body.get("amount_received") is not None:
-            received = min(float(bill["grand_total"]), max(0, float(body.get("amount_received") or 0)))
-            status = "PAID" if received >= float(bill["grand_total"]) else "PARTIAL" if received > 0 else "UNPAID"
+            received = min(max(0.0, grand - disc), max(0.0, round(float(body.get("amount_received") or 0), 2)))
         elif status == "PAID":
-            received = float(bill["grand_total"])
+            received = max(0.0, round(grand - disc, 2))
         else:
             received = float(bill["amount_received"] or 0)
+        settled_tot = received + disc
+        status = "PAID" if settled_tot >= grand - 0.01 and grand > 0 else "PARTIAL" if settled_tot > 0 else "UNPAID"
         conn.execute(
-            "UPDATE bills SET payment_status = ?, amount_received = ?, total_balance = previous_balance + MAX(0, grand_total - ?), payment_mode = ? WHERE id = ?",
-            (status, received, received, body.get("payment_mode") or "Cash", bid),
+            "UPDATE bills SET payment_status = ?, amount_received = ?, settlement_discount = ?, total_balance = previous_balance + MAX(0, grand_total - ? - ?), payment_mode = ? WHERE id = ?",
+            (status, received, disc, received, disc, body.get("payment_mode") or "Cash", bid),
         )
-        handler.send_json({"ok": True, "payment_status": status, "amount_received": round(received, 2)})
+        handler.send_json({"ok": True, "payment_status": status, "amount_received": round(received, 2), "settlement_discount": disc})
+        return True
+
+    if path.startswith("/api/bills/") and path.endswith("/profit") and len(path.strip("/").split("/")) == 4:
+        if not authorize(handler, user, "view_sales", "reports"):
+            return True
+        bid = int(path.split("/")[3])
+        bill = row_to_dict(conn.execute("SELECT * FROM bills WHERE id = ?", (bid,)).fetchone())
+        if not bill:
+            handler.send_json({"error": "Invoice not found"}, 404)
+            return True
+        items = rows_to_list(conn.execute("SELECT * FROM bill_items WHERE bill_id = ? ORDER BY id", (bid,)).fetchall())
+        cost_rows = []
+        total_cost = 0.0
+        for it in items:
+            unit_cost = 0.0
+            if it.get("product_id"):
+                prow = conn.execute(
+                    "SELECT unit_price FROM purchase_items WHERE product_id = ? ORDER BY id DESC LIMIT 1",
+                    (int(it["product_id"]),),
+                ).fetchone()
+                if prow:
+                    unit_cost = float(prow["unit_price"] or 0)
+            if unit_cost <= 0 and it.get("item_name"):
+                prow = conn.execute(
+                    "SELECT unit_price FROM purchase_items WHERE LOWER(item_name) = LOWER(?) ORDER BY id DESC LIMIT 1",
+                    (it["item_name"],),
+                ).fetchone()
+                if prow:
+                    unit_cost = float(prow["unit_price"] or 0)
+            line_cost = round(int(it["qty"] or 0) * unit_cost, 2)
+            total_cost = round(total_cost + line_cost, 2)
+            cost_rows.append({
+                "item_name": it["item_name"],
+                "qty": it["qty"],
+                "purchase_price": round(unit_cost, 2),
+                "total_cost": line_cost,
+            })
+        sales_excl_addn = round(max(0.0, float(bill["grand_total"] or 0) - float(bill.get("additional_charges") or 0) - float(bill.get("delivery_cost") or 0) - float(bill.get("label_printing_cost") or 0)), 2)
+        tax_payable = round(float(bill.get("gst_total") or 0), 2)
+        net_profit = round(sales_excl_addn - total_cost - tax_payable, 2)
+        handler.send_json({
+            "bill_id": bid,
+            "bill_number": bill["bill_number"],
+            "sales_excl_addn_charges": sales_excl_addn,
+            "total_cost": total_cost,
+            "tax_payable": tax_payable,
+            "net_profit": net_profit,
+            "items": cost_rows,
+        })
         return True
 
     if path.startswith("/api/bills/") and len(path.strip("/").split("/")) == 3:
@@ -653,9 +910,7 @@ def handle_put(handler, conn: sqlite3.Connection, user: dict, path: str, body: d
                     (product["id"], int(old_item["qty"]), new_stock, product["reserved_qty"], bill["bill_number"], f"Restored before editing {bill['bill_number']}", now),
                 )
 
-            subtotal = 0.0
-            gst_total = 0.0
-            parsed_items = []
+            resolved_edit_items = []
             for item in items:
                 qty = int(item.get("qty") or 0)
                 if qty <= 0:
@@ -685,45 +940,42 @@ def handle_put(handler, conn: sqlite3.Connection, user: dict, path: str, body: d
                     item_name = item_name or product["name"]
                     hsn_code = hsn_code or product["hsn_code"]
                     unit = unit or product["unit"]
-                line_subtotal = round(qty * price, 2)
-                line_tax = round(line_subtotal * gst_rate / 100.0, 2)
-                subtotal += line_subtotal
-                gst_total += line_tax
-                parsed_items.append((product_id, sku, item_name, hsn_code, unit, qty, price, gst_rate, line_tax, round(line_subtotal + line_tax, 2)))
+                resolved_edit_items.append({
+                    "product_id": product_id,
+                    "sku": sku,
+                    "item_name": item_name,
+                    "hsn_code": hsn_code,
+                    "unit": unit,
+                    "qty": qty,
+                    "unit_price": price,
+                    "gst_rate": gst_rate,
+                    "discount_pct": float(item.get("discount_pct") or 0),
+                    "discount_amount": float(item.get("discount_amount") or 0),
+                })
 
             business_state = (conn.execute("SELECT value FROM settings WHERE key='business_state'").fetchone() or {"value": "Haryana"})["value"]
             customer_state = body.get("customer_state") or business_state
             interstate = customer_state.strip().lower() != business_state.strip().lower()
-            igst = round(gst_total, 2) if interstate else 0.0
-            cgst = round(gst_total / 2.0, 2) if not interstate else 0.0
-            sgst = round(gst_total - cgst, 2) if not interstate else 0.0
-            delivery_cost = float(body.get("delivery_cost") or 0)
-            label_cost = float(body.get("label_printing_cost") or 0)
-            additional = float(body.get("additional_charges") or 0)
-            discount = float(body.get("discount_amount") or 0)
-            raw_grand = round(subtotal + gst_total + delivery_cost + label_cost + additional - discount, 2)
-            if body.get("auto_round_off"):
-                round_off = round(round(raw_grand) - raw_grand, 2)
-            else:
-                round_off = round(float(body.get("round_off") or 0), 2)
-            grand = round(raw_grand + round_off, 2)
-            received = min(grand, max(0, float(body.get("amount_received") or 0)))
+            totals = compute_voucher_totals(body, resolved_edit_items, interstate)
+            grand = totals["grand"]
+            received, pay_mode, breakdown_json = _resolve_split_payments(body, grand)
             payment_status = "PAID" if received >= grand and grand > 0 else "PARTIAL" if received > 0 else "UNPAID"
             previous_balance = round(conn.execute(
-                "SELECT COALESCE(SUM(MAX(0, grand_total - amount_received)), 0) FROM bills WHERE id != ? AND LOWER(customer_name) = LOWER(?) AND payment_status != 'PAID' AND COALESCE(status, 'ACTIVE') != 'CANCELLED'",
+                "SELECT COALESCE(SUM(MAX(0, grand_total - amount_received - COALESCE(settlement_discount, 0))), 0) FROM bills WHERE id != ? AND LOWER(customer_name) = LOWER(?) AND payment_status != 'PAID' AND COALESCE(status, 'ACTIVE') != 'CANCELLED'",
                 (bid, cname),
             ).fetchone()[0], 2)
             bill_date = body.get("bill_date") or bill["bill_date"]
             due_date = _default_due_date(conn, bill_date, body.get("due_date"))
+            terms_days = int(body.get("payment_terms_days") if body.get("payment_terms_days") is not None else (bill["payment_terms_days"] or 7))
             conn.execute(
-                """UPDATE bills SET bill_type=?, customer_id=?, customer_name=?, customer_phone=?, customer_address=?, customer_gstin=?, customer_state=?, bill_date=?, due_date=?, subtotal=?, gst_total=?, cgst_total=?, sgst_total=?, igst_total=?, delivery_cost=?, label_printing_cost=?, discount_amount=?, additional_charges=?, round_off=?, grand_total=?, previous_balance=?, total_balance=?, payment_status=?, amount_received=?, payment_mode=?, notes=? WHERE id=?""",
-                (bill_type, body.get("customer_id"), cname, body.get("customer_phone") or "", body.get("customer_address") or "", body.get("customer_gstin") or "", customer_state, bill_date, due_date, round(subtotal, 2), round(gst_total, 2), cgst, sgst, igst, round(delivery_cost, 2), round(label_cost, 2), round(discount, 2), round(additional, 2), round_off, grand, previous_balance, round(previous_balance + max(0, grand - received), 2), payment_status, round(received, 2), body.get("payment_mode") or "Cash", body.get("notes") or "", bid),
+                """UPDATE bills SET bill_type=?, customer_id=?, customer_name=?, customer_phone=?, customer_address=?, customer_gstin=?, customer_state=?, bill_date=?, due_date=?, payment_terms_days=?, subtotal=?, gst_total=?, cgst_total=?, sgst_total=?, igst_total=?, delivery_cost=?, label_printing_cost=?, discount_mode=?, discount_amount=?, additional_charges=?, additional_charge_label=?, additional_charge_gst_rate=?, round_off=?, grand_total=?, previous_balance=?, total_balance=?, payment_status=?, amount_received=?, payment_mode=?, payment_breakdown_json=?, notes=? WHERE id=?""",
+                (bill_type, body.get("customer_id"), cname, body.get("customer_phone") or "", body.get("customer_address") or "", body.get("customer_gstin") or "", customer_state, bill_date, due_date, terms_days, totals["subtotal"], totals["gst_total"], totals["cgst"], totals["sgst"], totals["igst"], totals["deliv"], totals["label_cost"], totals["discount_mode"], totals["discount_amount"], totals["additional"], body.get("additional_charge_label") or "", totals["addl_gst_rate"], totals["round_off"], grand, previous_balance, round(previous_balance + max(0, grand - received), 2), payment_status, received, pay_mode, breakdown_json, body.get("notes") or "", bid),
             )
             conn.execute("DELETE FROM bill_items WHERE bill_id = ?", (bid,))
             conn.executemany(
-                """INSERT INTO bill_items(bill_id, product_id, sku, item_name, hsn_code, unit, qty, unit_price, gst_rate, gst_amount, line_total)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-                [(bid, *item) for item in parsed_items],
+                """INSERT INTO bill_items(bill_id, product_id, sku, item_name, hsn_code, unit, qty, unit_price, discount_pct, discount_amount, gst_rate, gst_amount, line_total)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                [(bid, it["product_id"], it["sku"], it["item_name"], it["hsn_code"], it["unit"], it["qty"], it["unit_price"], it["discount_pct"], it["discount_amount"], it["gst_rate"], it["gst_amount"], it["line_total"]) for it in totals["parsed_items"]],
             )
             conn.execute("COMMIT")
             handler.send_json({"ok": True, "id": bid, "bill_number": bill["bill_number"]})

@@ -166,6 +166,13 @@ The user enabled paid access and authorized continued read-only inspection. Seve
 
 See [`IMPLEMENTATION_PLAN.md`](./IMPLEMENTATION_PLAN.md), [`AI_HANDOFF.md`](./AI_HANDOFF.md), and [`FUTURE_REWRITE_ARCHITECTURE.md`](./FUTURE_REWRITE_ARCHITECTURE.md) for full details.
 
+## Phase 3A completed (2026-12-10) — Dashboard & Sales Suite Parity + iPhone UI Fixes
+
+- **iPhone Safari/PWA Layout Fixes (`static/styles.css`, `static/js/views/dashboard.js`):** Eliminated right-side white strip on mobile Dashboard (`min-width: 0` grid containment, `overflow-x: hidden`, `.compact-mobile-table` on Latest Transactions) and fixed the slide-over sidebar drawer stopping at ~75% height (`100dvh` full-height drawer with scoped mobile notch safe-area insets).
+- **Dashboard Parity:** Added `Daily` / `Weekly` / `Monthly` SVG chart switcher (`GET /api/dashboard`), Overview-only Privacy Eye masking (keeping Latest Transactions readable), and `To Collect` / `To Pay` KPI routing to filtered Parties.
+- **Sales Invoices & Quotations Parity:** Added `Profit Details` modal (`GET /api/bills/<id>/profit`), `Issue Credit Note` CTA, Print Copy selector (`Original`/`Duplicate`/`Triplicate`), Bulk Selection Bar + Bulk Print Selected, `Payment In Discount` auto-coupling, per-item `Disc %`, `Before Tax` vs `After Tax` discount mode, taxable Additional Charges GST, Manual `+ Add`/`- Reduce` Round Off, `+ Split Payment` multi-mode rows, `Repeat this Invoice` config, blank-party Save guard, and multi-item `OPEN`/`CONVERTED`/`CLOSED` Quotations.
+- **5 Complete Sales Modules (`routes_sales_vouchers.py`, `sales_vouchers.js`):** Implemented `Payment In` (FIFO invoice settlement, `.settle-over` guard, deletion reversal), `Sales Return` (linked-bill item locking + stock restoration), `Credit Note`, `Delivery Challan` (`Convert to Sales Invoice`), and `Proforma Invoice` (validity days + `Convert to Sales Invoice`) with public printable Billeez links (`#/view/voucher/<token>`), `Alt+B/I/C/R` shortcuts, and `billeez-shell-v4` Service Worker caching.
+
 ### Historical myBillBook migration (2026-12-09)
 
 - Exported the staff-wise sales summary in date windows under the 500-row cap: 316 invoices (18 Jul 2024–17 Jan 2025), 429 invoices (18 Jan–17 Jul 2025), and 41 invoices (18 Jul–8 Nov 2025). The next date window showed no transactions. Each downloaded export stayed on this machine.

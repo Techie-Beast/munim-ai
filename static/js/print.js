@@ -30,7 +30,7 @@ export function formatBillDate(value) {
 }
 
 export function billOutstandingAmount(bill) {
-  return Math.max(0, Number(bill.grand_total || 0) - Number(bill.amount_received || 0));
+  return Math.max(0, Number(bill.grand_total || 0) - Number(bill.amount_received || 0) - Number(bill.settlement_discount || 0));
 }
 
 export function renderPrintableBillHTML(bill, biz, internal = false) {
@@ -317,4 +317,68 @@ export function renderImportedInvoiceDocument(bill) {
     ${totals.amount_in_words ? `<p class="historical-invoice-words"><small>Amount in words</small><strong>${esc(totals.amount_in_words)}</strong></p>` : ""}
     ${(bank.ifsc || bank.account_number || bank.bank_name || details.upi_id || terms) ? `<div class="historical-invoice-footer">${(bank.ifsc || bank.account_number || bank.bank_name || details.upi_id) ? `<div><small>PAYMENT DETAILS</small><span>${esc([bank.name, bank.bank_name, bank.ifsc ? `IFSC ${bank.ifsc}` : "", bank.account_number ? `A/c ${bank.account_number}` : "", details.upi_id ? `UPI ${details.upi_id}` : ""].filter(Boolean).join(" · "))}</span></div>` : ""}${terms ? `<div><small>TERMS AND CONDITIONS</small><ol>${terms}</ol></div>` : ""}</div>` : ""}
   </section>`;
+}
+
+const VOUCHER_TITLES = {
+  SALES_RETURN: "SALES RETURN",
+  CREDIT_NOTE: "CREDIT NOTE",
+  DELIVERY_CHALLAN: "DELIVERY CHALLAN",
+  PROFORMA: "PROFORMA INVOICE",
+};
+
+export function renderPrintableSalesVoucherHTML(v, biz = {}, internal = false) {
+  const title = VOUCHER_TITLES[v.voucher_type] || "SALES VOUCHER";
+  const rows = (v.items || []).map((it, idx) => `
+    <tr>
+      <td>${idx + 1}</td>
+      <td><strong>${esc(it.item_name)}</strong>${it.sku ? `<br><small style="color:#64748b">${esc(it.sku)}${it.hsn_code ? " | HSN: " + esc(it.hsn_code) : ""}</small>` : ""}</td>
+      <td class="num">${it.qty} ${esc(it.unit || "Unit")}</td>
+      <td class="num">${fmtINR(it.unit_price)}</td>
+      <td class="num">${it.discount_amount > 0 ? fmtINR(it.discount_amount) : "—"}</td>
+      <td class="num">${it.gst_rate}% (${fmtINR(it.gst_amount)})</td>
+      <td class="num"><strong>${fmtINR(it.line_total)}</strong></td>
+    </tr>`).join("");
+  return `
+    <div class="doc-sheet">
+      ${internal ? "" : `<div class="no-print" style="display:flex;justify-content:space-between;margin-bottom:16px;">
+        <button class="btn btn-outline" onclick="window.location.hash='';init()">Back to App</button>
+        <button class="btn btn-primary" onclick="window.print()">Print / Save PDF</button>
+      </div>`}
+      <div class="doc-head">
+        <div>
+          <h2 style="margin:0;color:#4c3cce;">${esc(biz.business_name || "Vanya Traders")}</h2>
+          <div style="font-size:12px;color:#475569;margin-top:4px;">${esc(biz.business_address || "")}<br>Phone: ${esc(biz.business_phone || "")} ${biz.business_gstin ? "| GSTIN: " + esc(biz.business_gstin) : ""}</div>
+        </div>
+        <div style="text-align:right;">
+          <span class="badge badge-b2b">${esc(title)}</span>
+          <h3 style="margin:6px 0 2px;">${esc(v.voucher_number)}</h3>
+          <div style="font-size:12px;color:#475569;">Date: ${esc(v.voucher_date)}${v.due_date ? ` | Expiry/Due: ${esc(v.due_date)}` : ""}</div>
+          ${v.linked_bill_number ? `<div style="font-size:11.5px;color:#4c3cce;">Against Invoice: <strong>${esc(v.linked_bill_number)}</strong></div>` : ""}
+        </div>
+      </div>
+      <div style="margin-bottom:14px;">
+        <div style="font-size:10.5px;text-transform:uppercase;color:#64748b;font-weight:700;">Bill To</div>
+        <strong>${esc(v.customer_name)}</strong><br>
+        ${v.customer_phone ? `Phone: ${esc(v.customer_phone)}<br>` : ""}
+        ${v.customer_address ? `${esc(v.customer_address)}<br>` : ""}
+        ${v.customer_gstin ? `GSTIN: ${esc(v.customer_gstin)}` : ""}
+      </div>
+      <table>
+        <thead><tr><th>#</th><th>Item</th><th class="num">Qty</th><th class="num">Rate</th><th class="num">Disc</th><th class="num">GST</th><th class="num">Amount</th></tr></thead>
+        <tbody>${rows || `<tr><td colspan="7">No items</td></tr>`}</tbody>
+      </table>
+      <div style="display:flex;justify-content:flex-end;margin-top:14px;">
+        <table style="width:320px;">
+          <tr><td>Subtotal</td><td class="num">${fmtINR(v.subtotal)}</td></tr>
+          ${v.cgst_total > 0 ? `<tr><td>CGST</td><td class="num">${fmtINR(v.cgst_total)}</td></tr>` : ""}
+          ${v.sgst_total > 0 ? `<tr><td>SGST</td><td class="num">${fmtINR(v.sgst_total)}</td></tr>` : ""}
+          ${v.igst_total > 0 ? `<tr><td>IGST</td><td class="num">${fmtINR(v.igst_total)}</td></tr>` : ""}
+          ${v.additional_charges > 0 ? `<tr><td>${esc(v.additional_charge_label || "Additional Charges")}</td><td class="num">${fmtINR(v.additional_charges)}</td></tr>` : ""}
+          ${v.discount_amount > 0 ? `<tr><td>Discount (${esc(v.discount_mode || "AFTER_TAX")})</td><td class="num">− ${fmtINR(v.discount_amount)}</td></tr>` : ""}
+          ${v.round_off ? `<tr><td>Round Off</td><td class="num">${fmtINR(v.round_off)}</td></tr>` : ""}
+          <tr><th>Total Amount</th><th class="num" style="font-size:15.5px;">${fmtINR(v.grand_total)}</th></tr>
+        </table>
+      </div>
+      ${v.notes ? `<p style="margin-top:12px;font-size:12px;color:#475569;"><strong>Notes:</strong> ${esc(v.notes)}</p>` : ""}
+    </div>`;
 }

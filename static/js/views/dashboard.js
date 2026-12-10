@@ -115,7 +115,7 @@ export function renderDashboard() {
 
   const hasBillsLoaded = bills.length > 0;
   const toCollect = hasBillsLoaded
-    ? bills.reduce((sum, b) => sum + Math.max(0, Number(b.grand_total || 0) - Number(b.amount_received || 0)), 0)
+    ? bills.reduce((sum, b) => sum + Math.max(0, Number(b.grand_total || 0) - Number(b.amount_received || 0) - Number(b.settlement_discount || 0)), 0)
     : Number(d.to_collect || 0);
   const totalCollected = hasBillsLoaded
     ? bills.reduce((sum, b) => sum + Number(b.amount_received || 0), 0)
@@ -142,14 +142,21 @@ export function renderDashboard() {
       (t) => `
       <tr style="cursor:pointer;" onclick="openBillDetail(${t.id})">
         <td>${esc(t.bill_date)}</td>
-        <td><span class="badge ${t.bill_type === "B2B" ? "badge-b2b" : "badge-b2c"}">${esc(t.bill_type)}</span></td>
+        <td class="hide-mobile-col"><span class="badge ${t.bill_type === "B2B" ? "badge-b2b" : "badge-b2c"}">${esc(t.bill_type)}</span></td>
         <td><strong>${esc(t.bill_number)}</strong></td>
         <td>${esc(t.customer_name)}</td>
         <td><span class="badge ${t.payment_status === "PAID" ? "badge-paid" : t.payment_status === "PARTIAL" ? "badge-partial" : "badge-unpaid"}">${esc(t.payment_status)}</span></td>
-        <td class="num"><strong>${maskINR(t.grand_total, hidden)}</strong></td>
+        <td class="num"><strong>${fmtINR(t.grand_total)}</strong></td>
       </tr>`
     )
     .join("");
+
+  const chartMode = state.dashChartMode || "monthly";
+  const activeSeries = chartMode === "daily"
+    ? (d.daily_sales_series || [])
+    : chartMode === "weekly"
+      ? (d.weekly_sales_series || [])
+      : (d.sales_vs_purchases_series || []);
 
   const lowItems = d.low_stock_items || [];
   const lowHTML = lowItems.length
@@ -220,12 +227,12 @@ export function renderDashboard() {
     </div>
 
     <div class="overview-grid">
-      <div class="ov-card ov-collect" onclick="${hasPerm("view_sales") ? `state.billPaymentFilter='UNPAID';switchTab('bills')` : ""}">
+      <div class="ov-card ov-collect" onclick="${hasPerm("parties") ? `state.partyFilter='TO_COLLECT';switchTab('customers')` : hasPerm("view_sales") ? `state.billPaymentFilter='UNPAID';switchTab('bills')` : ""}">
         <div class="ov-label">↓ To Collect (${unpaidCount + partialCount} invoices)</div>
         <div class="ov-value">${maskINR(toCollect, hidden)}</div>
         <div class="ov-sub">B2B: ${maskINR(b2bRevenue, hidden)} • B2C: ${maskINR(b2cRevenue, hidden)}</div>
       </div>
-      <div class="ov-card ov-pay" onclick="${hasPerm("purchases") ? `switchTab('purchases')` : ""}">
+      <div class="ov-card ov-pay" onclick="${hasPerm("parties") ? `state.partyFilter='TO_PAY';switchTab('customers')` : hasPerm("purchases") ? `switchTab('purchases')` : ""}">
         <div class="ov-label">↑ To Pay (Purchases, Expenses &amp; Labels)</div>
         <div class="ov-value">${maskINR(d.to_pay, hidden)}</div>
         <div class="ov-sub">Purchases: ${maskINR(d.purchase_total || 0, hidden)} • Expenses: ${maskINR(d.expense_total || 0, hidden)}</div>
@@ -241,9 +248,13 @@ export function renderDashboard() {
       <div class="card" style="margin-bottom:0;">
         <div class="card-header">
           <h3>Sales vs. Purchases &amp; Expenses</h3>
-          <span style="font-size:12px;color:#64748b;">Monthly trend</span>
+          <span class="tax-mode-pill">
+            <button type="button" class="${chartMode === "daily" ? "active" : ""}" onclick="state.dashChartMode='daily';triggerRender()">Daily</button>
+            <button type="button" class="${chartMode === "weekly" ? "active" : ""}" onclick="state.dashChartMode='weekly';triggerRender()">Weekly</button>
+            <button type="button" class="${chartMode === "monthly" ? "active" : ""}" onclick="state.dashChartMode='monthly';triggerRender()">Monthly</button>
+          </span>
         </div>
-        ${renderSalesPurchasesChart(d.sales_vs_purchases_series || [], hidden)}
+        ${renderSalesPurchasesChart(activeSeries, hidden)}
       </div>
       <div class="card" style="margin-bottom:0;">
         <div class="card-header">
@@ -261,8 +272,8 @@ export function renderDashboard() {
           ${hasPerm("view_sales") ? `<button class="btn btn-sm btn-outline" onclick="switchTab('bills')">See All Invoices →</button>` : ""}
         </div>
         <div class="table-wrap">
-          <table>
-            <thead><tr><th>Date</th><th>Type</th><th>Invoice #</th><th>Party Name</th><th>Status</th><th class="num">Amount</th></tr></thead>
+          <table class="compact-mobile-table">
+            <thead><tr><th>Date</th><th class="hide-mobile-col">Type</th><th>Invoice #</th><th>Party Name</th><th>Status</th><th class="num">Amount</th></tr></thead>
             <tbody>${txnRows || `<tr><td colspan="6" style="color:#64748b;">No bills created yet.</td></tr>`}</tbody>
           </table>
         </div>
@@ -275,6 +286,7 @@ export function renderDashboard() {
           <div style="font-size:12px;color:#64748b;margin-bottom:12px;">Create GST/Non-GST bills with +7 days due date &amp; Billeez public links</div>
           <div style="display:flex;gap:6px;justify-content:center;flex-wrap:wrap;">
             ${hasPerm("sales") ? `<button class="btn btn-sm btn-primary" onclick="createInvoiceDirect()">+ Sales Invoice</button>` : ""}
+            ${hasPerm("sales") ? `<button class="btn btn-sm btn-outline" onclick="openCreatePaymentInModal()">+ Payment In</button>` : ""}
             ${hasPerm("purchases") ? `<button class="btn btn-sm btn-outline" onclick="openCreatePurchaseModal()">+ Purchase</button>` : ""}
             ${hasPerm("expenses") ? `<button class="btn btn-sm btn-outline" onclick="openExpenseModal()">+ Expense</button>` : ""}
             ${hasPerm("sales") ? `<button class="btn btn-sm btn-outline" onclick="openCreateQuoteModal()">+ Quote</button>` : ""}

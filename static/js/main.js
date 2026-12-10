@@ -1,8 +1,9 @@
 /* Application shell, routing, auth, shortcuts, offline PWA & sync bindings */
 import { api, closeModal, copyLink, esc, hasPerm, openModal, registerAppHooks, state, toast } from "./state.js";
-import { renderPrintableBillHTML, renderPrintableQuoteHTML } from "./print.js";
+import { renderPrintableBillHTML, renderPrintableQuoteHTML, renderPrintableSalesVoucherHTML } from "./print.js";
 import { refreshDashboard, renderDashboard, toggleOverviewPrivacy } from "./views/dashboard.js";
 import * as sales from "./views/sales.js";
+import * as salesVouchers from "./views/sales_vouchers.js";
 import * as inventory from "./views/inventory.js";
 import * as parties from "./views/parties.js";
 import * as purchases from "./views/purchases.js";
@@ -36,6 +37,16 @@ export async function renderPublicRoute() {
       appEl.innerHTML = renderPrintableQuoteHTML(quotation, business);
     } catch (e) {
       appEl.innerHTML = `<div class="doc-sheet"><h2>Quotation Not Found</h2><p>${esc(e.message)}</p></div>`;
+    }
+    return true;
+  }
+  if (hash.startsWith("#/view/voucher/")) {
+    const token = hash.replace("#/view/voucher/", "").trim();
+    try {
+      const { voucher, business } = await api(`/api/public/vouchers/${encodeURIComponent(token)}`);
+      appEl.innerHTML = renderPrintableSalesVoucherHTML(voucher, business, false);
+    } catch (e) {
+      appEl.innerHTML = `<div class="doc-sheet"><h2>Document Not Found</h2><p>${esc(e.message)}</p></div>`;
     }
     return true;
   }
@@ -159,6 +170,8 @@ export async function loadAll() {
       if (hasPerm("view_sales")) {
         jobs.push(assign(api("/api/bills"), (b) => { state.bills = b.bills || []; }));
         jobs.push(assign(api("/api/quotations"), (q) => { state.quotations = q.quotations || []; }));
+        jobs.push(assign(api("/api/payments-in"), (pi) => { state.paymentsIn = pi.payments_in || []; }));
+        jobs.push(assign(api("/api/sales-vouchers"), (sv) => { state.salesVouchers = sv.vouchers || []; }));
       }
       if (hasPerm("parties") || hasPerm("sales") || hasPerm("purchases") || hasPerm("reports")) {
         jobs.push(assign(api("/api/customers"), (c) => { state.customers = c.customers || []; }));
@@ -201,6 +214,11 @@ export async function switchTab(tab) {
     inventory: "items",
     bills: "sales",
     quotations: "sales",
+    payments_in: "sales",
+    sales_returns: "sales",
+    credit_notes: "sales",
+    delivery_challans: "sales",
+    proforma_invoices: "sales",
     purchases: "purchases",
     payments_out: "purchases",
   };
@@ -255,7 +273,12 @@ export function renderCreateDropdown(id) {
     ${canItem ? `<button onclick="closeCreateMenus();openAddSkuModal(false)">Create Item</button>` : ""}
     ${canSales ? `<div style="padding:6px 12px;font-size:10px;font-weight:700;color:#64748b;background:#f8fafc;">SALES TRANSACTIONS</div>
     <button onclick="closeCreateMenus();openCreateBillModal('B2C')">Sales Invoice</button>
-    <button onclick="closeCreateMenus();openCreateQuoteModal()">Quotation / Estimate</button>` : ""}
+    <button onclick="closeCreateMenus();openCreatePaymentInModal()">Payment In</button>
+    <button onclick="closeCreateMenus();openCreateQuoteModal()">Quotation / Estimate</button>
+    <button onclick="closeCreateMenus();openCreateVoucherModal('SALES_RETURN')">Sales Return</button>
+    <button onclick="closeCreateMenus();openCreateVoucherModal('CREDIT_NOTE')">Credit Note</button>
+    <button onclick="closeCreateMenus();openCreateVoucherModal('DELIVERY_CHALLAN')">Delivery Challan</button>
+    <button onclick="closeCreateMenus();openCreateVoucherModal('PROFORMA')">Proforma Invoice</button>` : ""}
     ${canPurch || canExp ? `<div style="padding:6px 12px;font-size:10px;font-weight:700;color:#64748b;background:#f8fafc;">PURCHASES &amp; EXPENSES</div>` : ""}
     ${canPurch ? `<button onclick="closeCreateMenus();openCreatePurchaseModal()">Purchase Invoice</button>
     <button onclick="closeCreateMenus();openRecordPaymentOutModal()">Payment Out</button>` : ""}
@@ -275,11 +298,14 @@ export function openUnbuiltModule(label) {
 
 export function openKeyboardShortcutPanel() {
   const shortcuts = [
-    ["Alt + S", "Create Sales Invoice"],
+    ["Alt + S / I", "Create Sales Invoice"],
+    ["Alt + B", "Record Payment In"],
+    ["Alt + Q", "Create Quotation"],
+    ["Alt + R", "Create Sales Return"],
+    ["Alt + C", "Issue Credit Note"],
     ["Alt + P", "Create Purchase Invoice"],
     ["Alt + O", "Record Payment Out"],
     ["Alt + E", "Record Expense"],
-    ["Alt + Q", "Create Quotation"],
     ["Alt + Y", "Create Party"],
     ["Alt + M", "Create Item"],
   ];
@@ -298,6 +324,10 @@ export function handleGlobalShortcut(event) {
   if (event.target?.closest?.("input, textarea, select, [contenteditable='true']") || document.querySelector(".modal-backdrop")) return;
   const actions = {
     s: hasPerm("sales") ? createInvoiceDirect : null,
+    i: hasPerm("sales") ? createInvoiceDirect : null,
+    b: hasPerm("sales") ? () => salesVouchers.openCreatePaymentInModal() : null,
+    r: hasPerm("sales") ? () => salesVouchers.openCreateVoucherModal("SALES_RETURN") : null,
+    c: hasPerm("sales") ? () => salesVouchers.openCreateVoucherModal("CREDIT_NOTE") : null,
     p: hasPerm("purchases") ? purchases.openCreatePurchaseModal : null,
     o: hasPerm("purchases") ? () => purchases.openRecordPaymentOutModal() : null,
     e: hasPerm("expenses") ? expenses.openExpenseModal : null,
@@ -330,7 +360,7 @@ export function renderApp() {
     const groupActive = {
       parties: state.tab === "customers",
       items: state.tab === "inventory",
-      sales: state.tab === "bills" || state.tab === "bill_view" || state.tab === "quotations",
+      sales: ["bills", "bill_view", "quotations", "payments_in", "sales_returns", "credit_notes", "delivery_challans", "proforma_invoices"].includes(state.tab),
       purchases: state.tab === "purchases" || state.tab === "payments_out",
       staff: state.tab === "settings" && state.settingsTab === "users",
     };
@@ -356,7 +386,7 @@ export function renderApp() {
       ${hasPerm("dashboard") ? directItem("dashboard", "Dashboard", "▦") : ""}
       ${hasPerm("parties") ? navGroup("parties", "Parties", "♙", [["customers", "All Parties"], [null, "SharedLedger"]]) : ""}
       ${hasPerm("inventory") ? navGroup("items", "Items", "◇", [["inventory", "Inventory"], [null, "Godown (Warehouse)"]]) : ""}
-      ${hasPerm("view_sales") ? navGroup("sales", "Sales", "▤", [["bills", "Sales Invoices"], ["quotations", "Quotation / Estimate"], [null, "Payment In"], [null, "Sales Return"], [null, "Credit Note"], [null, "Delivery Challan"], [null, "Proforma Invoice"]]) : ""}
+      ${hasPerm("view_sales") ? navGroup("sales", "Sales", "▤", [["bills", "Sales Invoices"], ["quotations", "Quotation / Estimate"], ["payments_in", "Payment In"], ["sales_returns", "Sales Return"], ["credit_notes", "Credit Note"], ["delivery_challans", "Delivery Challan"], ["proforma_invoices", "Proforma Invoice"]]) : ""}
       ${hasPerm("purchases") ? navGroup("purchases", "Purchases", "▧", [["purchases", "Purchase Invoices"], ["payments_out", "Payment Out"], [null, "Purchase Return"], [null, "Debit Note"], [null, "Purchase Orders"]]) : ""}
       ${hasPerm("expenses") ? directItem("expenses", "Expenses", "▤") : ""}
       ${hasPerm("reports") ? directItem("reports", "Reports", "▥") : ""}
@@ -391,6 +421,11 @@ export function renderApp() {
     else if (state.tab === "inventory") bodyHTML = inventory.renderInventory();
     else if (state.tab === "orders") bodyHTML = inventory.renderAdminOrders();
     else if (state.tab === "quotations") bodyHTML = sales.renderQuotations();
+    else if (state.tab === "payments_in") bodyHTML = salesVouchers.renderPaymentsIn();
+    else if (state.tab === "sales_returns") bodyHTML = salesVouchers.renderVoucherRegister("SALES_RETURN");
+    else if (state.tab === "credit_notes") bodyHTML = salesVouchers.renderVoucherRegister("CREDIT_NOTE");
+    else if (state.tab === "delivery_challans") bodyHTML = salesVouchers.renderVoucherRegister("DELIVERY_CHALLAN");
+    else if (state.tab === "proforma_invoices") bodyHTML = salesVouchers.renderVoucherRegister("PROFORMA");
     else if (state.tab === "mfg_costs") bodyHTML = reports.renderMfgCosts();
     else if (state.tab === "reports") bodyHTML = reports.renderReports();
     else if (state.tab === "customers") bodyHTML = parties.renderCustomers();
@@ -512,6 +547,7 @@ Object.assign(window, {
   toggleOverviewPrivacy,
   toast,
   ...sales,
+  ...salesVouchers,
   ...inventory,
   ...parties,
   ...purchases,
