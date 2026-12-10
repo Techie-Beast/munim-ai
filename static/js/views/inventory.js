@@ -155,7 +155,7 @@ export function renderAdminOrders() {
     })
     .join("");
   return `
-    <div class="topbar"><h2>Client Orders (Reserved Stock Queue)</h2></div>
+    <div class="topbar"><h2>Client Orders (${state.orders.length} in Queue)</h2></div>
     <div class="card">
       <p style="font-size:13px;color:#475569;margin-top:0;">Stock is automatically <strong>reserved</strong> when a client places an order. Accepting deducts main stock and generates a Sales Invoice; rejecting releases the reservation.</p>
       <div class="table-wrap">

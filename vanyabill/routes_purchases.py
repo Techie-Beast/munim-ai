@@ -4,13 +4,13 @@ from __future__ import annotations
 
 import sqlite3
 
+from vanyabill.auth import authorize
 from vanyabill.db import next_serial, now_iso, rows_to_list, today_str
 
 
 def handle_get(handler, conn: sqlite3.Connection, user: dict, path: str) -> bool:
     if path == "/api/purchases":
-        if user["role"] != "admin":
-            handler.send_json({"error": "Admin access required"}, 403)
+        if not authorize(handler, user, "purchases", "reports"):
             return True
         rows = conn.execute("SELECT * FROM purchase_invoices ORDER BY purchase_date DESC, id DESC").fetchall()
         purchases = rows_to_list(rows)
@@ -20,8 +20,7 @@ def handle_get(handler, conn: sqlite3.Connection, user: dict, path: str) -> bool
         return True
 
     if path == "/api/payments-out":
-        if user["role"] != "admin":
-            handler.send_json({"error": "Admin access required"}, 403)
+        if not authorize(handler, user, "purchases", "reports"):
             return True
         rows = conn.execute(
             """SELECT po.*, pi.purchase_number
@@ -33,8 +32,7 @@ def handle_get(handler, conn: sqlite3.Connection, user: dict, path: str) -> bool
         return True
 
     if path == "/api/expenses":
-        if user["role"] != "admin":
-            handler.send_json({"error": "Admin access required"}, 403)
+        if not authorize(handler, user, "expenses", "reports"):
             return True
         rows = conn.execute("SELECT * FROM expenses ORDER BY expense_date DESC, id DESC").fetchall()
         handler.send_json({"expenses": rows_to_list(rows)})
@@ -201,8 +199,10 @@ def create_expense_in_tx(conn: sqlite3.Connection, body: dict) -> tuple[int, str
     return cur.lastrowid, exp_num, total_amount
 
 
-def handle_post(handler, conn: sqlite3.Connection, path: str, body: dict) -> bool:
+def handle_post(handler, conn: sqlite3.Connection, user: dict, path: str, body: dict) -> bool:
     if path == "/api/purchases":
+        if not authorize(handler, user, "purchases"):
+            return True
         conn.execute("BEGIN IMMEDIATE")
         try:
             pid_row, pnum = create_purchase_in_tx(conn, body)
@@ -215,6 +215,8 @@ def handle_post(handler, conn: sqlite3.Connection, path: str, body: dict) -> boo
         return True
 
     if path == "/api/payments-out":
+        if not authorize(handler, user, "purchases"):
+            return True
         supplier_name = (body.get("supplier_name") or "").strip()
         amount = float(body.get("amount") or 0)
         discount = float(body.get("discount_amount") or 0)
@@ -266,6 +268,8 @@ def handle_post(handler, conn: sqlite3.Connection, path: str, body: dict) -> boo
         return True
 
     if path == "/api/expenses":
+        if not authorize(handler, user, "expenses"):
+            return True
         conn.execute("BEGIN IMMEDIATE")
         try:
             eid, exp_num, total_amount = create_expense_in_tx(conn, body)
@@ -284,8 +288,10 @@ def handle_post(handler, conn: sqlite3.Connection, path: str, body: dict) -> boo
     return False
 
 
-def handle_put(handler, conn: sqlite3.Connection, path: str, body: dict) -> bool:
+def handle_put(handler, conn: sqlite3.Connection, user: dict, path: str, body: dict) -> bool:
     if path.startswith("/api/purchases/") and path.endswith("/payment"):
+        if not authorize(handler, user, "purchases"):
+            return True
         pid_row = int(path.split("/")[3])
         pi = conn.execute("SELECT * FROM purchase_invoices WHERE id = ?", (pid_row,)).fetchone()
         if not pi:
@@ -315,6 +321,8 @@ def handle_put(handler, conn: sqlite3.Connection, path: str, body: dict) -> bool
         return True
 
     if path.startswith("/api/purchases/") and len(path.strip("/").split("/")) == 3:
+        if not authorize(handler, user, "purchases"):
+            return True
         pid_row = int(path.split("/")[3])
         existing = conn.execute("SELECT * FROM purchase_invoices WHERE id = ?", (pid_row,)).fetchone()
         if not existing:
@@ -378,8 +386,10 @@ def handle_put(handler, conn: sqlite3.Connection, path: str, body: dict) -> bool
     return False
 
 
-def handle_delete(handler, conn: sqlite3.Connection, path: str) -> bool:
+def handle_delete(handler, conn: sqlite3.Connection, user: dict, path: str) -> bool:
     if path.startswith("/api/expenses/") and len(path.strip("/").split("/")) == 3:
+        if not authorize(handler, user, "expenses"):
+            return True
         eid = int(path.split("/")[3])
         conn.execute("DELETE FROM expenses WHERE id = ?", (eid,))
         handler.send_json({"ok": True})

@@ -1,5 +1,5 @@
 /* Parties register (Customers & Suppliers), split workspace, ledger, and client portal logins */
-import { api, closeModal, esc, fmtINR, openModal, state, toast, triggerLoadAll, triggerRender } from "../state.js";
+import { api, closeModal, esc, fmtINR, hasPerm, openModal, state, toast, triggerLoadAll, triggerRender } from "../state.js";
 import { billOutstandingAmount, formatBillDate } from "../print.js";
 import { draftBillForm, openCreateBillModal, renderCreateBillModal } from "./sales.js";
 import { openEditPurchaseModal, purchaseOutstanding } from "./purchases.js";
@@ -48,11 +48,14 @@ export function getPartyRegister() {
     attachAlias(party, name);
   });
   return [...parties.values()].map((party, index) => {
-    const outstanding = party.bills.reduce((sum, bill) => sum + billOutstandingAmount(bill), 0);
-    const collectible = party.bills.reduce((sum, bill) => sum + (bill.delivery_status === "DELIVERED" ? billOutstandingAmount(bill) : 0), 0);
+    const activeBills = party.bills.filter((bill) => (bill.status || "ACTIVE") !== "CANCELLED");
+    const outstanding = activeBills.reduce((sum, bill) => sum + billOutstandingAmount(bill), 0);
+    const collectible = outstanding;
     const payable = party.purchases.reduce((sum, p) => sum + purchaseOutstanding(p), 0);
     const lastBill = party.bills.slice().sort((a, b) => String(b.bill_date).localeCompare(String(a.bill_date)) || Number(b.id) - Number(a.id))[0];
     const role = party.customer?.party_role || (party.purchases.length && party.bills.length ? "BOTH" : party.purchases.length ? "SUPPLIER" : "CUSTOMER");
+    const portalEnabled = Boolean(party.customer?.portal_enabled || party.client?.is_active);
+    const portalUsername = party.customer?.portal_username || party.client?.username || "";
     return {
       ...party,
       index,
@@ -61,6 +64,8 @@ export function getPartyRegister() {
       payable,
       role,
       lastBill,
+      portalEnabled,
+      portalUsername,
       type: party.customer?.customer_type || (party.client || party.bills.some((bill) => bill.bill_type === "B2B") ? "B2B" : "B2C"),
     };
   }).sort((a, b) => a.name.localeCompare(b.name));
@@ -158,7 +163,7 @@ export function renderPartyWorkspace(parties, party) {
   }
   return `<div class="party-workspace">
     <aside class="party-workspace-list"><div class="party-workspace-list-head"><button class="btn btn-sm btn-outline" onclick="state.partySelectedKey='';renderApp()">← All Parties</button><input type="search" placeholder="Search parties" value="${esc(state.partySearch)}" oninput="state.partySearch=this.value;renderApp()" /></div><div class="party-workspace-list-scroll">${listRows || `<div class="party-empty">No parties match this search.</div>`}</div></aside>
-    <section class="party-workspace-detail"><div class="party-detail-heading"><div><small>${esc(party.role)} · ${esc(party.type)}</small><h2>${esc(party.name)}</h2><span>${esc(party.customer?.phone || party.client?.phone || "No phone number")}</span></div><div class="party-detail-actions"><div class="party-balance-chip"><small>${party.payable > 0 ? "PAYABLE" : "RECEIVABLE"}</small><strong>${fmtINR(party.payable > 0 && party.outstanding === 0 ? party.payable : party.outstanding)}</strong></div>${party.customer ? `<button class="btn btn-outline" onclick="openEditPartyModal(${party.customer.id})">Edit Party</button>` : ""}<button class="btn btn-primary" onclick="createInvoiceForParty('${encodeURIComponent(party.key)}')">Create Sales Invoice</button></div></div>
+    <section class="party-workspace-detail"><div class="party-detail-heading"><div><small>${esc(party.role)} · ${esc(party.type)}</small><h2>${esc(party.name)}</h2><span>${esc(party.customer?.phone || party.client?.phone || "No phone number")}</span></div><div class="party-detail-actions"><div class="party-balance-chip"><small>${party.payable > 0 ? "PAYABLE" : "RECEIVABLE"}</small><strong>${fmtINR(party.payable > 0 && party.outstanding === 0 ? party.payable : party.outstanding)}</strong></div>${party.customer ? `<button class="btn btn-outline" onclick="handlePartyPortalToggle(${party.customer.id}, ${!party.portalEnabled}, '${esc(party.name)}')">${party.portalEnabled ? "Portal: ON" : "Enable Portal"}</button><button class="btn btn-outline" onclick="openEditPartyModal(${party.customer.id})">Edit Party</button>` : ""}${hasPerm("sales") ? `<button class="btn btn-primary" onclick="createInvoiceForParty('${encodeURIComponent(party.key)}')">Create Sales Invoice</button>` : ""}</div></div>
       <div class="party-detail-tabs">${tabs.map(([key, label]) => `<button class="${state.partyDetailTab === key ? "active" : ""}" onclick="setPartyDetailTab('${key}')">${label}</button>`).join("")}</div>${detail}</section>
     </div>`;
 }
@@ -174,12 +179,103 @@ export function renderCustomers() {
   });
   const collectTotal = parties.reduce((sum, party) => sum + party.collectible, 0);
   const payTotal = parties.reduce((sum, party) => sum + party.payable, 0);
-  const rows = filtered.map((party) => `<tr class="party-row" onclick="openPartyWorkspace('${encodeURIComponent(party.key)}')"><td><strong>${esc(party.name)}</strong>${party.client ? `<br><small class="muted">Client portal enabled</small>` : ""}</td><td>${esc(party.customer?.customer_type || party.type)}</td><td>${esc(party.customer?.phone || party.client?.phone || "—")}</td><td>${party.client ? "Portal" : esc(party.role)}</td><td class="num">${party.payable > 0 ? `<span class="muted">Pay</span> ${fmtINR(party.payable)}` : fmtINR(party.outstanding)}</td></tr>`).join("");
-  const clientRows = state.clients.map((client) => `<tr><td><code>${esc(client.username)}</code></td><td><strong>${esc(client.company_name || client.full_name)}</strong></td><td>${esc(client.phone)}</td><td>${esc(client.gstin || "—")}</td><td>${client.is_active ? "Active" : "Inactive"}</td></tr>`).join("");
-  return `<div class="topbar"><h2>Parties (${parties.length})</h2><div style="display:flex;gap:8px;flex-wrap:wrap;"><button class="btn btn-outline" onclick="openAddClientLoginModal()">Client Portal Logins</button><button class="btn btn-primary" onclick="openAddCustomerModal()">+ Create Party</button></div></div>
+  const canEditParties = hasPerm("parties");
+  const rows = filtered.map((party) => {
+    const custId = party.customer?.id;
+    const phoneDisplay = party.customer?.phone || party.client?.phone || "—";
+    const portalCell = custId && canEditParties
+      ? `<td onclick="event.stopPropagation()">
+           <label class="portal-toggle" title="${party.portalEnabled ? `Portal Active (${party.portalUsername})` : "Enable Client Portal for this party"}">
+             <input type="checkbox" ${party.portalEnabled ? "checked" : ""} onchange="handlePartyPortalToggle(${custId}, this.checked, '${esc(party.name)}')" />
+             <span class="portal-toggle-slider"></span>
+             <span class="portal-toggle-label">${party.portalEnabled ? "On" : "Off"}</span>
+           </label>
+         </td>`
+      : `<td><span class="badge ${party.portalEnabled ? "badge-paid" : "badge-pending"}">${party.portalEnabled ? "On" : "Off"}</span></td>`;
+    return `<tr class="party-row" onclick="openPartyWorkspace('${encodeURIComponent(party.key)}')">
+      <td><strong>${esc(party.name)}</strong>${party.portalUsername ? `<br><small class="muted">Portal: ${esc(party.portalUsername)}</small>` : ""}</td>
+      <td>${esc(party.customer?.customer_type || party.type)}</td>
+      <td>${esc(phoneDisplay)}</td>
+      <td>${esc(party.role)}</td>
+      ${portalCell}
+      <td class="num">${party.payable > 0 ? `<span class="muted">Pay</span> ${fmtINR(party.payable)}` : fmtINR(party.outstanding)}</td>
+    </tr>`;
+  }).join("");
+
+  return `<div class="topbar"><h2>All Parties (${parties.length})</h2><div style="display:flex;gap:8px;flex-wrap:wrap;">${canEditParties ? `<button class="btn btn-primary" onclick="openAddCustomerModal()">+ Create Party</button>` : ""}</div></div>
     <div class="party-summary-tabs four-col"><button class="${state.partyFilter === "ALL" ? "active" : ""}" onclick="state.partyFilter='ALL';renderApp()"><span>All Parties</span><strong>${parties.length}</strong></button><button class="${state.partyFilter === "SUPPLIERS" ? "active" : ""}" onclick="state.partyFilter='SUPPLIERS';renderApp()"><span>Suppliers</span><strong>${parties.filter((p) => p.role === "SUPPLIER" || p.role === "BOTH" || p.purchases.length > 0).length}</strong></button><button class="${state.partyFilter === "TO_COLLECT" ? "active" : ""}" onclick="state.partyFilter='TO_COLLECT';renderApp()"><span>To Collect</span><strong>${fmtINR(collectTotal)}</strong></button><button class="${state.partyFilter === "TO_PAY" ? "active" : ""}" onclick="state.partyFilter='TO_PAY';renderApp()"><span>To Pay</span><strong>${fmtINR(payTotal)}</strong></button></div>
-    <div class="card party-register-card"><div class="party-register-tools"><label class="invoice-search"><span aria-hidden="true">⌕</span><input type="search" placeholder="Search party name, phone, GSTIN" value="${esc(state.partySearch)}" oninput="state.partySearch=this.value;renderApp()" /></label></div><div class="table-wrap"><table class="party-register-table"><thead><tr><th>Party Name</th><th>Category</th><th>Mobile Number</th><th>Role</th><th class="num">Balance</th></tr></thead><tbody>${rows || `<tr><td colspan="5" class="party-empty">No parties match this filter.</td></tr>`}</tbody></table></div></div>
-    <details class="card party-portal-accounts"><summary>Client portal accounts (${state.clients.length})</summary><div class="table-wrap"><table><thead><tr><th>Username</th><th>Company / Name</th><th>Phone</th><th>GSTIN</th><th>Status</th></tr></thead><tbody>${clientRows || `<tr><td colspan="5" class="party-empty">No client portal accounts yet.</td></tr>`}</tbody></table></div></details>`;
+    <div class="card party-register-card">
+      <div class="party-register-tools" style="justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
+        <label class="invoice-search"><span aria-hidden="true">⌕</span><input type="search" placeholder="Search party name, phone, GSTIN" value="${esc(state.partySearch)}" oninput="state.partySearch=this.value;renderApp()" /></label>
+        <span class="list-count-pill">Showing ${filtered.length} of ${parties.length} parties</span>
+      </div>
+      <div class="table-wrap"><table class="party-register-table"><thead><tr><th>Party Name</th><th>Category</th><th>Mobile Number</th><th>Role</th><th>Client Portal</th><th class="num">Balance</th></tr></thead><tbody>${rows || `<tr><td colspan="6" class="party-empty">No parties match this filter.</td></tr>`}</tbody></table></div>
+    </div>`;
+}
+
+export async function handlePartyPortalToggle(customerId, enable, partyName = "") {
+  const customer = state.customers.find((c) => Number(c.id) === Number(customerId));
+  if (!customer) { toast("Save this party to Parties register first before enabling portal.", true); triggerRender(); return; }
+  if (!enable) {
+    try {
+      await api(`/api/parties/${customerId}/portal-toggle`, { method: "POST", body: JSON.stringify({ enabled: false }) });
+      toast(`Client Portal disabled for ${customer.name}`);
+      await triggerLoadAll();
+      triggerRender();
+    } catch (err) {
+      toast(err.message, true);
+      triggerRender();
+    }
+    return;
+  }
+  if (customer.portal_user_id) {
+    try {
+      await api(`/api/parties/${customerId}/portal-toggle`, { method: "POST", body: JSON.stringify({ enabled: true }) });
+      toast(`Client Portal enabled (${customer.portal_username})`);
+      await triggerLoadAll();
+      triggerRender();
+    } catch (err) {
+      toast(err.message, true);
+      triggerRender();
+    }
+    return;
+  }
+  const phoneDigits = String(customer.phone || "").replace(/\D+/g, "");
+  const suggestedUser = phoneDigits.length >= 7 ? phoneDigits.slice(-10) : String(customer.name || "client").toLowerCase().replace(/[^a-z0-9]+/g, "").slice(0, 14) || `party${customerId}`;
+  openModal(
+    `Enable Client Portal — ${partyName || customer.name}`,
+    `<form onsubmit="submitEnablePartyPortal(event, ${customerId})">
+       <p style="font-size:13px;color:#475569;margin-top:0;">Create portal login credentials so <strong>${esc(customer.name)}</strong> can sign in with their phone or username and place orders directly.</p>
+       <div class="form-grid">
+         <div class="field"><label>Portal Username</label><input id="pt-user" required value="${esc(suggestedUser)}" /></div>
+         <div class="field"><label>Portal Password (min 6 chars)</label><input id="pt-pass" type="password" minlength="6" required placeholder="Set initial password" /></div>
+       </div>
+       <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:12px;">
+         <button type="button" class="btn btn-outline" onclick="closeModal();triggerRender()">Cancel</button>
+         <button type="submit" class="btn btn-primary">Enable Client Portal</button>
+       </div>
+     </form>`
+  );
+}
+
+export async function submitEnablePartyPortal(e, customerId) {
+  e.preventDefault();
+  try {
+    const res = await api(`/api/parties/${customerId}/portal-toggle`, {
+      method: "POST",
+      body: JSON.stringify({
+        enabled: true,
+        username: document.getElementById("pt-user").value.trim(),
+        password: document.getElementById("pt-pass").value,
+      }),
+    });
+    closeModal();
+    toast(`Client Portal active! Username: ${res.portal_username}`);
+    await triggerLoadAll();
+    triggerRender();
+  } catch (err) {
+    toast(err.message, true);
+  }
 }
 
 export function openAddCustomerModal() {

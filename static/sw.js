@@ -1,4 +1,4 @@
-const CACHE_NAME = "vanyabill-shell-v1";
+const CACHE_NAME = "billeez-shell-v3";
 const SHELL_ASSETS = [
   "/",
   "/index.html",

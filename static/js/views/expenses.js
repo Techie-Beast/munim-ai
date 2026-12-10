@@ -1,5 +1,5 @@
 /* Categorized business expenses register and Gemini AI receipt scan */
-import { api, closeModal, esc, fmtINR, openModal, state, toast, triggerLoadAll, triggerRender } from "../state.js";
+import { api, closeModal, esc, fmtINR, isAiScanEnabled, openModal, state, toast, triggerLoadAll, triggerRender } from "../state.js";
 import { formatBillDate } from "../print.js";
 import { runBillScan } from "../scan.js";
 import { isNetworkError, queueOfflineMutation } from "../sync.js";
@@ -40,7 +40,7 @@ export function renderExpenses() {
 
   return `
     <div class="topbar">
-      <h2>Expenses</h2>
+      <h2>Expenses (${list.length})</h2>
       <div style="display:flex;gap:8px;flex-wrap:wrap;">
         <button class="btn btn-outline" onclick="switchTab('mfg_costs')">Label Costs Ledger</button>
         <button class="btn btn-primary" onclick="openExpenseModal()">+ Record Expense</button>
@@ -58,6 +58,7 @@ export function renderExpenses() {
         ${EXPENSE_CATEGORIES.map((c) => `<option value="${esc(c)}" ${state.expenseCategory === c ? "selected" : ""}>${esc(c)}</option>`).join("")}
       </select>
       <div class="invoice-toolbar-spacer"></div>
+      <span class="list-count-pill">Showing ${filtered.length} of ${list.length}</span>
       <button class="btn btn-primary" onclick="openExpenseModal()">+ Record Expense</button>
     </div>
     <div class="card invoice-table-card">
@@ -72,11 +73,12 @@ export function renderExpenses() {
 
 export function openExpenseModal() {
   const today = new Date().toISOString().slice(0, 10);
+  const aiEnabled = isAiScanEnabled();
   openModal("Record Business Expense", `
-    <div class="card" style="background:#f8fafc;border:1px dashed #cbd5e1;margin-bottom:14px;padding:10px 12px;">
+    <div class="card" style="background:#f8fafc;border:1px dashed #cbd5e1;margin-bottom:14px;padding:10px 12px;${aiEnabled ? "" : "opacity:0.7;"}">
       <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
-        <div><strong>✦ Scan Receipt / Bill (Gemini AI / PDF)</strong><br><small class="muted">Upload a receipt photo or PDF to autofill fields for review</small></div>
-        <label class="btn btn-sm btn-outline" style="cursor:pointer;">Upload &amp; Scan<input type="file" hidden accept=".pdf,image/jpeg,image/png,image/webp" onchange="scanExpenseReceipt(this)" /></label>
+        <div><strong>✦ Scan Receipt / Bill (${aiEnabled ? "Gemini AI" : "Disabled"})</strong><br><small class="muted">${aiEnabled ? "Upload a receipt photo or PDF to autofill fields for review" : "Configure a Gemini API key in Settings to enable receipt scanning"}</small></div>
+        ${aiEnabled ? `<label class="btn btn-sm btn-outline" style="cursor:pointer;">Upload &amp; Scan<input type="file" hidden accept=".pdf,image/jpeg,image/png,image/webp" onchange="scanExpenseReceipt(this)" /></label>` : `<span class="badge badge-pending">Disabled</span>`}
       </div>
     </div>
     <form onsubmit="submitExpense(event)">
@@ -112,6 +114,7 @@ export function updateExpensePreview() {
 }
 
 export async function scanExpenseReceipt(input) {
+  if (!isAiScanEnabled()) { toast("AI Receipt Scan is disabled until a Gemini API key is configured in Settings.", true); return; }
   const file = input.files?.[0];
   if (!file) return;
   try {

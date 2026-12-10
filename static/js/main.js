@@ -1,7 +1,7 @@
 /* Application shell, routing, auth, shortcuts, offline PWA & sync bindings */
-import { api, closeModal, copyLink, esc, openModal, registerAppHooks, state, toast } from "./state.js";
+import { api, closeModal, copyLink, esc, hasPerm, openModal, registerAppHooks, state, toast } from "./state.js";
 import { renderPrintableBillHTML, renderPrintableQuoteHTML } from "./print.js";
-import { refreshDashboard, renderDashboard } from "./views/dashboard.js";
+import { refreshDashboard, renderDashboard, toggleOverviewPrivacy } from "./views/dashboard.js";
 import * as sales from "./views/sales.js";
 import * as inventory from "./views/inventory.js";
 import * as parties from "./views/parties.js";
@@ -42,42 +42,67 @@ export async function renderPublicRoute() {
   return false;
 }
 
+function defaultTabForUser(user) {
+  if (!user || user.role === "client") return "client_catalog";
+  const tabPermPairs = [
+    ["dashboard", "dashboard"],
+    ["bills", "view_sales"],
+    ["customers", "parties"],
+    ["inventory", "inventory"],
+    ["purchases", "purchases"],
+    ["expenses", "expenses"],
+    ["reports", "reports"],
+    ["settings", "settings"],
+  ];
+  for (const [tab, perm] of tabPermPairs) {
+    if (hasPerm(perm)) return tab;
+  }
+  return "bills";
+}
+
+export function toggleLoginPasswordVisibility() {
+  const input = document.getElementById("login-pass");
+  const btn = document.getElementById("login-pass-toggle");
+  if (!input) return;
+  const show = input.type === "password";
+  input.type = show ? "text" : "password";
+  if (btn) btn.textContent = show ? "🙈" : "👁";
+}
+
 export function renderLogin() {
   document.getElementById("app").innerHTML = `
     <div class="auth-wrap">
-      <div class="auth-card">
-        <span class="brand-badge">VanyaBill Local</span>
-        <h1>Sign in to VanyaBill</h1>
-        <p class="sub">Local-first billing, purchases, expenses, inventory &amp; client portal.</p>
+      <div class="auth-card auth-card-pro">
+        <div class="auth-brand-row">
+          <div class="auth-logo-mark">B</div>
+          <div>
+            <div class="auth-logo-title">Billeez</div>
+            <div class="auth-logo-sub">GST Billing &amp; Accounting</div>
+          </div>
+        </div>
+        <h1>Sign in to your account</h1>
+        <p class="sub">Enter your registered mobile number or username to continue.</p>
         <form onsubmit="handleLogin(event)">
           <div class="field">
-            <label>Username</label>
-            <input id="login-user" required placeholder="Enter username" />
+            <label for="login-user">Mobile Number or Username</label>
+            <input id="login-user" required autocomplete="username" placeholder="e.g. 8510802777 or username" />
           </div>
           <div class="field">
-            <label>Password</label>
-            <input id="login-pass" type="password" required placeholder="Enter password" />
+            <label for="login-pass">Password</label>
+            <div class="pass-input-wrap">
+              <input id="login-pass" type="password" required autocomplete="current-password" placeholder="Enter your password" />
+              <button type="button" id="login-pass-toggle" class="pass-eye-btn" onclick="toggleLoginPasswordVisibility()" aria-label="Toggle password visibility">👁</button>
+            </div>
           </div>
-          <button class="btn btn-primary" style="width:100%;justify-content:center;margin-top:6px;" type="submit">Sign In</button>
+          <button class="btn btn-primary auth-submit-btn" type="submit">Login to Billeez</button>
         </form>
-        <div class="demo-box">
-          <strong>Quick Demo Accounts:</strong>
-          <div class="demo-row">
-            <span>Admin: <code>admin</code> / <code>admin123</code></span>
-            <button class="btn btn-sm btn-outline" onclick="fillLogin('admin','admin123')">Fill Admin</button>
-          </div>
-          <div class="demo-row">
-            <span>Client Portal: <code>client1</code> / <code>client123</code></span>
-            <button class="btn btn-sm btn-outline" onclick="fillLogin('client1','client123')">Fill Client</button>
-          </div>
+        <div class="auth-trust-footer">
+          <span>🔒 100% Secure</span>
+          <span>•</span>
+          <span>Offline-Ready PWA</span>
         </div>
       </div>
     </div>`;
-}
-
-export function fillLogin(u, p) {
-  document.getElementById("login-user").value = u;
-  document.getElementById("login-pass").value = p;
 }
 
 export async function handleLogin(e) {
@@ -86,7 +111,7 @@ export async function handleLogin(e) {
     const res = await api("/api/auth/login", {
       method: "POST",
       body: JSON.stringify({
-        username: document.getElementById("login-user").value,
+        identifier: document.getElementById("login-user").value,
         password: document.getElementById("login-pass").value,
       }),
     });
@@ -94,7 +119,7 @@ export async function handleLogin(e) {
     state.user = res.user;
     localStorage.setItem("vb_token", res.token);
     await saveAuthCache(res.user, res.token).catch(() => {});
-    state.tab = res.user.role === "client" ? "client_catalog" : "dashboard";
+    state.tab = defaultTabForUser(res.user);
     await loadAll();
     renderApp();
   } catch (err) {
@@ -113,34 +138,43 @@ export async function logout() {
 
 export async function loadAll() {
   if (!state.user) return;
+  const isStaff = state.user.role !== "client";
   try {
     const p = await api("/api/products");
-    state.products = p.products;
-    const o = await api("/api/orders");
-    state.orders = o.orders;
-    if (state.user.role === "admin") {
-      const [d, b, q, c, cl, mc, st, pu, po, ex] = await Promise.all([
-        api("/api/dashboard"),
-        api("/api/bills"),
-        api("/api/quotations"),
-        api("/api/customers"),
-        api("/api/clients"),
-        api("/api/manufacturer-costs"),
-        api("/api/settings"),
-        api("/api/purchases"),
-        api("/api/payments-out"),
-        api("/api/expenses"),
-      ]);
-      state.dashboard = d;
-      state.bills = b.bills;
-      state.quotations = q.quotations;
-      state.customers = c.customers;
-      state.clients = cl.clients;
-      state.mfgCosts = mc.costs;
-      state.settings = st.settings;
-      state.purchases = pu.purchases || [];
-      state.paymentsOut = po.payments_out || [];
-      state.expenses = ex.expenses || [];
+    state.products = p.products || [];
+    if (isStaff && (hasPerm("sales") || hasPerm("inventory"))) {
+      const o = await api("/api/orders");
+      state.orders = o.orders || [];
+    } else if (!isStaff) {
+      const o = await api("/api/orders");
+      state.orders = o.orders || [];
+    } else {
+      state.orders = [];
+    }
+    if (isStaff) {
+      const jobs = [];
+      const assign = async (promise, fn) => fn(await promise);
+      jobs.push(assign(api("/api/settings"), (st) => { state.settings = st.settings || {}; }));
+      if (hasPerm("dashboard")) jobs.push(assign(api("/api/dashboard"), (d) => { state.dashboard = d; }));
+      if (hasPerm("view_sales")) {
+        jobs.push(assign(api("/api/bills"), (b) => { state.bills = b.bills || []; }));
+        jobs.push(assign(api("/api/quotations"), (q) => { state.quotations = q.quotations || []; }));
+      }
+      if (hasPerm("parties") || hasPerm("sales") || hasPerm("purchases") || hasPerm("reports")) {
+        jobs.push(assign(api("/api/customers"), (c) => { state.customers = c.customers || []; }));
+      }
+      if (hasPerm("parties")) {
+        jobs.push(assign(api("/api/clients"), (cl) => { state.clients = cl.clients || []; }));
+      }
+      if (hasPerm("purchases") || hasPerm("reports")) {
+        jobs.push(assign(api("/api/purchases"), (pu) => { state.purchases = pu.purchases || []; }));
+        jobs.push(assign(api("/api/payments-out"), (po) => { state.paymentsOut = po.payments_out || []; }));
+      }
+      if (hasPerm("expenses") || hasPerm("reports")) {
+        jobs.push(assign(api("/api/expenses"), (ex) => { state.expenses = ex.expenses || []; }));
+        jobs.push(assign(api("/api/manufacturer-costs"), (mc) => { state.mfgCosts = mc.costs || []; }));
+      }
+      await Promise.all(jobs);
       state.offlineMode = false;
       state.lastSyncedAt = new Date().toISOString();
       await saveAuthCache(state.user, state.token).catch(() => {});
@@ -148,7 +182,7 @@ export async function loadAll() {
       await sync.applyPendingOutboxToState();
     }
   } catch (err) {
-    if (state.user.role === "admin" && sync.isNetworkError(err)) {
+    if (isStaff && sync.isNetworkError(err)) {
       const restored = await sync.restoreOfflineSnapshotToState().catch(() => false);
       if (restored) {
         toast("Offline mode: using cached local data.");
@@ -210,18 +244,23 @@ export function closeCreateMenus() {
 }
 
 export function renderCreateDropdown(id) {
+  const canParty = hasPerm("parties") || hasPerm("sales");
+  const canItem = hasPerm("inventory");
+  const canSales = hasPerm("sales");
+  const canPurch = hasPerm("purchases");
+  const canExp = hasPerm("expenses");
   return `<div id="${id}" class="create-dropdown" style="display:none;max-height:70vh;overflow-y:auto;">
-    <div style="padding:6px 12px;font-size:10px;font-weight:700;color:#64748b;background:#f8fafc;">GENERAL</div>
-    <button onclick="closeCreateMenus();openAddCustomerModal()">Create Party</button>
-    <button onclick="closeCreateMenus();openAddSkuModal(false)">Create Item</button>
-    <div style="padding:6px 12px;font-size:10px;font-weight:700;color:#64748b;background:#f8fafc;">SALES TRANSACTIONS</div>
+    ${canParty || canItem ? `<div style="padding:6px 12px;font-size:10px;font-weight:700;color:#64748b;background:#f8fafc;">GENERAL</div>` : ""}
+    ${canParty ? `<button onclick="closeCreateMenus();openAddCustomerModal()">Create Party</button>` : ""}
+    ${canItem ? `<button onclick="closeCreateMenus();openAddSkuModal(false)">Create Item</button>` : ""}
+    ${canSales ? `<div style="padding:6px 12px;font-size:10px;font-weight:700;color:#64748b;background:#f8fafc;">SALES TRANSACTIONS</div>
     <button onclick="closeCreateMenus();openCreateBillModal('B2C')">Sales Invoice</button>
-    <button onclick="closeCreateMenus();openCreateQuoteModal()">Quotation / Estimate</button>
-    <div style="padding:6px 12px;font-size:10px;font-weight:700;color:#64748b;background:#f8fafc;">PURCHASES &amp; EXPENSES</div>
-    <button onclick="closeCreateMenus();openCreatePurchaseModal()">Purchase Invoice</button>
-    <button onclick="closeCreateMenus();openRecordPaymentOutModal()">Payment Out</button>
-    <button onclick="closeCreateMenus();openExpenseModal()">Expense</button>
-    <button onclick="closeCreateMenus();openMfgCostModal()">Label Printing Cost</button>
+    <button onclick="closeCreateMenus();openCreateQuoteModal()">Quotation / Estimate</button>` : ""}
+    ${canPurch || canExp ? `<div style="padding:6px 12px;font-size:10px;font-weight:700;color:#64748b;background:#f8fafc;">PURCHASES &amp; EXPENSES</div>` : ""}
+    ${canPurch ? `<button onclick="closeCreateMenus();openCreatePurchaseModal()">Purchase Invoice</button>
+    <button onclick="closeCreateMenus();openRecordPaymentOutModal()">Payment Out</button>` : ""}
+    ${canExp ? `<button onclick="closeCreateMenus();openExpenseModal()">Expense</button>
+    <button onclick="closeCreateMenus();openMfgCostModal()">Label Printing Cost</button>` : ""}
   </div>`;
 }
 
@@ -248,22 +287,23 @@ export function openKeyboardShortcutPanel() {
 }
 
 export function handleGlobalShortcut(event) {
-  if (event.key === "Alt" && !event.repeat && state.user?.role === "admin") {
+  const isStaff = state.user && state.user.role !== "client";
+  if (event.key === "Alt" && !event.repeat && isStaff) {
     event.preventDefault();
     if (document.querySelector(".shortcut-panel-list")) closeModal();
     else if (!document.querySelector(".modal-backdrop")) openKeyboardShortcutPanel();
     return;
   }
-  if (!event.altKey || event.ctrlKey || event.metaKey || state.user?.role !== "admin" || event.repeat) return;
+  if (!event.altKey || event.ctrlKey || event.metaKey || !isStaff || event.repeat) return;
   if (event.target?.closest?.("input, textarea, select, [contenteditable='true']") || document.querySelector(".modal-backdrop")) return;
   const actions = {
-    s: createInvoiceDirect,
-    p: purchases.openCreatePurchaseModal,
-    o: () => purchases.openRecordPaymentOutModal(),
-    e: expenses.openExpenseModal,
-    q: sales.openCreateQuoteModal,
-    y: parties.openAddCustomerModal,
-    m: () => inventory.openAddSkuModal(false),
+    s: hasPerm("sales") ? createInvoiceDirect : null,
+    p: hasPerm("purchases") ? purchases.openCreatePurchaseModal : null,
+    o: hasPerm("purchases") ? () => purchases.openRecordPaymentOutModal() : null,
+    e: hasPerm("expenses") ? expenses.openExpenseModal : null,
+    q: hasPerm("sales") ? sales.openCreateQuoteModal : null,
+    y: hasPerm("parties") ? parties.openAddCustomerModal : null,
+    m: hasPerm("inventory") ? () => inventory.openAddSkuModal(false) : null,
   };
   const action = actions[event.key.toLowerCase()];
   if (action) {
@@ -273,25 +313,26 @@ export function handleGlobalShortcut(event) {
 }
 
 export function renderApp() {
-  const isAdmin = state.user.role === "admin";
+  const isStaff = state.user.role !== "client";
   const pendingCount = state.orders.filter((o) => o.status === "PENDING").length;
-  const bizName = state.settings.business_name || "Vanya Traders";
-  const bizPhone = state.settings.business_phone || "+91 7011588082";
+  const bizName = state.settings.business_name || "Billeez";
+  const roleLabel = String(state.user.role || "user").toUpperCase();
+  const subTag = isStaff ? `${roleLabel} • ${state.user.phone || state.user.username}` : state.user.full_name;
   const showRoadmap = state.settings.show_roadmap_modules === "1";
-  const initials = bizName.split(/\s+/).map((w) => w[0] || "").join("").slice(0, 2).toUpperCase() || "VT";
+  const initials = bizName.split(/\s+/).map((w) => w[0] || "").join("").slice(0, 2).toUpperCase() || "BZ";
   const syncLabel = state.offlineMode || !navigator.onLine
     ? `Offline • Sync (${state.pendingSyncCount || 0})`
     : `Sync with Mac (${state.pendingSyncCount || 0})`;
 
   let navHTML = "";
-  if (isAdmin) {
+  if (isStaff) {
     const navIcon = (glyph) => `<span class="nav-icon" aria-hidden="true">${glyph}</span>`;
     const groupActive = {
       parties: state.tab === "customers",
       items: state.tab === "inventory",
       sales: state.tab === "bills" || state.tab === "bill_view" || state.tab === "quotations",
       purchases: state.tab === "purchases" || state.tab === "payments_out",
-      staff: false,
+      staff: state.tab === "settings" && state.settingsTab === "users",
     };
     const directItem = (id, label, glyph, badge = 0) => {
       const pending = id.startsWith("module_");
@@ -312,24 +353,24 @@ export function renderApp() {
     };
 
     navHTML = `<div class="nav-section">GENERAL</div>
-      ${directItem("dashboard", "Dashboard", "▦")}
-      ${navGroup("parties", "Parties", "♙", [["customers", "All Parties"], [null, "SharedLedger"]])}
-      ${navGroup("items", "Items", "◇", [["inventory", "Inventory"], [null, "Godown (Warehouse)"]])}
-      ${navGroup("sales", "Sales", "▤", [["bills", "Sales Invoices"], ["quotations", "Quotation / Estimate"], [null, "Payment In"], [null, "Sales Return"], [null, "Credit Note"], [null, "Delivery Challan"], [null, "Proforma Invoice"]])}
-      ${navGroup("purchases", "Purchases", "▧", [["purchases", "Purchase Invoices"], ["payments_out", "Payment Out"], [null, "Purchase Return"], [null, "Debit Note"], [null, "Purchase Orders"]])}
-      ${directItem("expenses", "Expenses", "▤")}
-      ${directItem("reports", "Reports", "▥")}
+      ${hasPerm("dashboard") ? directItem("dashboard", "Dashboard", "▦") : ""}
+      ${hasPerm("parties") ? navGroup("parties", "Parties", "♙", [["customers", "All Parties"], [null, "SharedLedger"]]) : ""}
+      ${hasPerm("inventory") ? navGroup("items", "Items", "◇", [["inventory", "Inventory"], [null, "Godown (Warehouse)"]]) : ""}
+      ${hasPerm("view_sales") ? navGroup("sales", "Sales", "▤", [["bills", "Sales Invoices"], ["quotations", "Quotation / Estimate"], [null, "Payment In"], [null, "Sales Return"], [null, "Credit Note"], [null, "Delivery Challan"], [null, "Proforma Invoice"]]) : ""}
+      ${hasPerm("purchases") ? navGroup("purchases", "Purchases", "▧", [["purchases", "Purchase Invoices"], ["payments_out", "Payment Out"], [null, "Purchase Return"], [null, "Debit Note"], [null, "Purchase Orders"]]) : ""}
+      ${hasPerm("expenses") ? directItem("expenses", "Expenses", "▤") : ""}
+      ${hasPerm("reports") ? directItem("reports", "Reports", "▥") : ""}
       ${showRoadmap ? `
         <div class="nav-section">COMING SOON / ROADMAP</div>
         ${directItem("module_cash_bank", "Cash & Bank", "▣")}
         ${directItem("module_einvoice", "E-Invoicing", "▤")}
         ${directItem("module_automated_bills", "Automated Bills", "◷")}
         ${directItem("module_pos", "POS Billing", "▣")}
-        ${navGroup("staff", "Staff Management", "♧", [[null, "Attendance & Payroll"], [null, "Activity"], [null, "Manage User"]])}
         ${directItem("module_sms", "SMS Marketing", "▣")}` : ""}
-      <div class="nav-section">VANYABILL WORKFLOWS</div>
-      ${directItem("orders", "Client Orders", "♧", pendingCount)}
-      ${directItem("mfg_costs", "Label Printing Costs", "◷")}`;
+      <div class="nav-section">WORKFLOWS</div>
+      ${hasPerm("sales") || hasPerm("inventory") ? directItem("orders", "Client Orders", "♧", pendingCount) : ""}
+      ${hasPerm("expenses") ? directItem("mfg_costs", "Label Printing Costs", "◷") : ""}
+      ${hasPerm("settings") ? `<button class="nav-btn ${state.tab === "settings" && state.settingsTab === "users" ? "active" : ""}" onclick="state.settingsTab='users';switchTab('settings')"><span class="nav-icon" aria-hidden="true">👥</span><span class="nav-label">Manage Users</span></button>` : ""}`;
   } else {
     navHTML = [
       ["client_catalog", "Catalog & Place Order", "▦"],
@@ -340,7 +381,7 @@ export function renderApp() {
   }
 
   let bodyHTML = "";
-  if (isAdmin) {
+  if (isStaff) {
     if (state.tab === "dashboard") bodyHTML = renderDashboard();
     else if (state.tab === "bills") bodyHTML = sales.renderBills(renderCreateDropdown);
     else if (state.tab === "bill_view") bodyHTML = sales.renderBillDetail();
@@ -370,32 +411,34 @@ export function renderApp() {
     <div class="mobile-shell-bar no-print">
       <button class="btn btn-sm btn-outline" onclick="toggleMobileNav()" aria-label="Toggle menu">☰ Menu</button>
       <strong>${esc(bizName)}</strong>
-      ${isAdmin ? `<button class="btn btn-sm ${state.pendingSyncCount ? "btn-primary" : "btn-outline"}" onclick="openSyncCenterModal()">${state.offlineMode || !navigator.onLine ? "Offline" : "Sync"} (${state.pendingSyncCount || 0})</button>` : `<span></span>`}
+      ${isStaff ? `<button class="btn btn-sm ${state.pendingSyncCount ? "btn-primary" : "btn-outline"}" onclick="openSyncCenterModal()">${state.offlineMode || !navigator.onLine ? "Offline" : "Sync"} (${state.pendingSyncCount || 0})</button>` : `<span></span>`}
     </div>
     <div class="layout ${state.mobileNavOpen ? "mobile-nav-open" : ""}">
       <div class="mobile-nav-backdrop" onclick="toggleMobileNav()"></div>
       <aside class="sidebar no-print">
-        <div class="sidebar-brand">
-          <div class="brand-avatar">${esc(initials)}</div>
-          <div>
-            <div class="title">${esc(bizName)}</div>
-            <div class="role-tag">${esc(isAdmin ? bizPhone : state.user.full_name)}</div>
-          </div>
-        </div>
-        ${isAdmin ? `
-          <div class="create-invoice-wrap">
-            <div class="create-invoice-split">
-              <button class="create-invoice-btn" onclick="createInvoiceDirect()">+ Create Sales Invoice</button>
-              <button class="create-invoice-arrow" aria-label="Show create options" onclick="toggleCreateMenu('create-dd-sidebar')">▾</button>
+        <div class="sidebar-top">
+          <div class="sidebar-brand">
+            <div class="brand-avatar">${esc(initials)}</div>
+            <div>
+              <div class="title">${esc(bizName)}</div>
+              <div class="role-tag">${esc(subTag)}</div>
             </div>
-            ${renderCreateDropdown("create-dd-sidebar")}
-          </div>` : ""}
-        ${navHTML}
+          </div>
+          ${isStaff && (hasPerm("sales") || hasPerm("purchases") || hasPerm("expenses") || hasPerm("parties")) ? `
+            <div class="create-invoice-wrap">
+              <div class="create-invoice-split">
+                <button class="create-invoice-btn" onclick="createInvoiceDirect()">+ Create Sales Invoice</button>
+                <button class="create-invoice-arrow" aria-label="Show create options" onclick="toggleCreateMenu('create-dd-sidebar')">▾</button>
+              </div>
+              ${renderCreateDropdown("create-dd-sidebar")}
+            </div>` : ""}
+        </div>
+        <div class="nav-scroll">${navHTML}</div>
         <div class="sidebar-footer">
-          ${isAdmin ? `<button class="nav-btn" onclick="openSyncCenterModal()"><span class="nav-icon" aria-hidden="true">↻</span><span class="nav-label">${esc(syncLabel)}</span></button>` : ""}
-          ${isAdmin ? `<button class="nav-btn ${state.tab === "settings" ? "active" : ""}" onclick="switchTab('settings')"><span class="nav-icon" aria-hidden="true">⚙</span><span class="nav-label">Settings</span></button>` : ""}
+          ${isStaff ? `<button class="nav-btn" onclick="openSyncCenterModal()"><span class="nav-icon" aria-hidden="true">↻</span><span class="nav-label">${esc(syncLabel)}</span></button>` : ""}
+          ${hasPerm("settings") ? `<button class="nav-btn ${state.tab === "settings" ? "active" : ""}" onclick="state.settingsTab='company';switchTab('settings')"><span class="nav-icon" aria-hidden="true">⚙</span><span class="nav-label">Settings</span></button>` : ""}
           <button class="nav-btn signout-btn" onclick="logout()"><span class="nav-icon" aria-hidden="true">↪</span><span class="nav-label">Sign Out</span></button>
-          <div class="sidebar-trust">Local-first • IndexedDB + SQLite</div>
+          <div class="sidebar-trust">100% Secure • Billeez Local PWA</div>
         </div>
       </aside>
       <main class="main">${offlineBanner}${bodyHTML}</main>
@@ -408,7 +451,7 @@ export async function init() {
     try {
       const me = await api("/api/auth/me");
       state.user = me.user;
-      state.tab = state.user.role === "client" ? "client_catalog" : "dashboard";
+      state.tab = defaultTabForUser(state.user);
       await loadAll();
       renderApp();
       return;
@@ -417,7 +460,7 @@ export async function init() {
         const cachedAuth = await loadAuthCache().catch(() => null);
         if (cachedAuth?.user) {
           state.user = cachedAuth.user;
-          state.tab = state.user.role === "client" ? "client_catalog" : "dashboard";
+          state.tab = defaultTabForUser(state.user);
           const ok = await sync.restoreOfflineSnapshotToState().catch(() => false);
           if (ok) {
             renderApp();
@@ -437,7 +480,7 @@ if ("serviceWorker" in navigator && (window.location.protocol === "https:" || ["
 }
 
 window.addEventListener("online", () => {
-  if (state.user?.role === "admin") sync.syncWithMac(false);
+  if (state.user && state.user.role !== "client") sync.syncWithMac(false);
 });
 window.addEventListener("offline", () => {
   if (state.user) {
@@ -454,7 +497,7 @@ Object.assign(window, {
   copyLink,
   init,
   renderApp,
-  fillLogin,
+  toggleLoginPasswordVisibility,
   handleLogin,
   logout,
   switchTab,
@@ -466,6 +509,7 @@ Object.assign(window, {
   openUnbuiltModule,
   openKeyboardShortcutPanel,
   refreshDashboard,
+  toggleOverviewPrivacy,
   toast,
   ...sales,
   ...inventory,

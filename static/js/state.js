@@ -6,10 +6,12 @@ export const state = {
   tab: "dashboard",
   billFilter: "ALL",
   billPaymentFilter: "TOTAL",
-  billPeriod: "LAST_365",
+  billPeriod: "ALL",
   billCustomStart: "",
   billCustomEnd: "",
   billSearch: "",
+  hideOverviewBalances: localStorage.getItem("billeez_hide_balances") === "1",
+  settingsTab: "company",
   navigationExpanded: {},
   partyFilter: "ALL",
   partySearch: "",
@@ -59,6 +61,23 @@ export async function triggerLoadAll() {
 
 export const fmtINR = (n) =>
   "₹" + Number(n || 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+export function maskINR(n, masked = false) {
+  return masked ? "₹ ••••••" : fmtINR(n);
+}
+
+export function hasPerm(perm) {
+  const u = state.user;
+  if (!u) return false;
+  if (u.role === "admin" && perm !== "client_portal") return true;
+  const perms = new Set(u.permissions || []);
+  if (perm === "view_sales") return perms.has("view_sales") || perms.has("sales");
+  return perms.has(perm);
+}
+
+export function isAiScanEnabled() {
+  return state.settings?.ai_scan_enabled === "1" || Boolean((state.settings?.gemini_api_key || "").trim());
+}
 
 export function esc(str) {
   return String(str ?? "")

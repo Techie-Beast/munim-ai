@@ -7,6 +7,7 @@ import io
 import sqlite3
 from datetime import datetime, timedelta
 
+from vanyabill.auth import authorize, has_permission
 from vanyabill.db import now_iso, rows_to_list, today_str
 
 ALLOWED_SETTINGS = {
@@ -15,12 +16,14 @@ ALLOWED_SETTINGS = {
     "gst_registered", "business_type", "industry_type", "registration_type",
     "enable_einvoicing", "enable_tds", "enable_tcs", "signature_data",
     "bank_account_name", "bank_ifsc", "bank_account_no", "bank_name", "upi_id", "terms_conditions",
-    "invoice_prefix", "show_roadmap_modules", "gemini_api_key",
+    "invoice_prefix", "default_due_days", "show_roadmap_modules", "gemini_api_key",
 }
 
 
 def resolve_date_range(period: str, start_date: str, end_date: str) -> tuple[str, str]:
     today = datetime.now().date()
+    if period == "all":
+        return "2000-01-01", "2099-12-31"
     if period == "custom" and start_date and end_date:
         return start_date, end_date
     if period == "weekly":
@@ -40,22 +43,21 @@ def resolve_date_range(period: str, start_date: str, end_date: str) -> tuple[str
 def handle_get(handler, conn: sqlite3.Connection, user: dict, path: str, qs: dict) -> bool:
     if path == "/api/settings":
         settings = {r["key"]: r["value"] for r in conn.execute("SELECT key, value FROM settings").fetchall()}
-        if user["role"] != "admin":
+        settings["ai_scan_enabled"] = "1" if (settings.get("gemini_api_key") or "").strip() else "0"
+        if not has_permission(user, "settings"):
             settings.pop("gemini_api_key", None)
         handler.send_json({"settings": settings})
         return True
 
     if path == "/api/manufacturer-costs":
-        if user["role"] != "admin":
-            handler.send_json({"error": "Admin access required"}, 403)
+        if not authorize(handler, user, "expenses", "reports"):
             return True
         rows = conn.execute("SELECT * FROM manufacturer_costs ORDER BY id DESC").fetchall()
         handler.send_json({"costs": rows_to_list(rows)})
         return True
 
     if path == "/api/reports":
-        if user["role"] != "admin":
-            handler.send_json({"error": "Admin access required"}, 403)
+        if not authorize(handler, user, "reports"):
             return True
         period = qs.get("period", ["monthly"])[0]
         start_date = qs.get("start_date", [""])[0]
@@ -64,7 +66,7 @@ def handle_get(handler, conn: sqlite3.Connection, user: dict, path: str, qs: dic
         export_fmt = qs.get("export", [""])[0]
 
         start_dt, end_dt = resolve_date_range(period, start_date, end_date)
-        where = ["bill_date >= ? AND bill_date <= ?"]
+        where = ["bill_date >= ? AND bill_date <= ?", "COALESCE(status, 'ACTIVE') != 'CANCELLED'"]
         params: list = [start_dt, end_dt]
         if btype in ("B2B", "B2C"):
             where.append("bill_type = ?")
@@ -138,10 +140,9 @@ def handle_get(handler, conn: sqlite3.Connection, user: dict, path: str, qs: dic
             handler.send_csv(f"vanyabill_expenses_{start_dt}_to_{end_dt}.csv", buf.getvalue())
             return True
 
-        imported_in_period = conn.execute(
-            "SELECT COUNT(*), COALESCE(SUM(amount), 0) FROM imported_sales_summaries WHERE invoice_date >= ? AND invoice_date <= ?",
-            (start_dt, end_dt),
-        ).fetchone()
+        historical_bills = [b for b in bills if b.get("is_historical")]
+        collected_total = sum(float(b.get("amount_received") or 0) for b in bills)
+        pending_total = sum(max(0.0, float(b.get("grand_total") or 0) - float(b.get("amount_received") or 0)) for b in bills)
 
         handler.send_json({
             "period": period,
@@ -154,9 +155,11 @@ def handle_get(handler, conn: sqlite3.Connection, user: dict, path: str, qs: dic
                 "b2b_revenue": round(b2b_total, 2),
                 "b2c_revenue": round(b2c_total, 2),
                 "total_revenue": round(b2b_total + b2c_total, 2),
+                "collected_total": round(collected_total, 2),
+                "pending_total": round(pending_total, 2),
                 "gst_collected": round(gst_total, 2),
-                "imported_sales_count": imported_in_period[0],
-                "imported_sales_total": round(imported_in_period[1], 2),
+                "imported_sales_count": len(historical_bills),
+                "imported_sales_total": round(sum(float(b.get("grand_total") or 0) for b in historical_bills), 2),
                 "purchases_count": len(purchases),
                 "purchases_total": round(purchases_total, 2),
                 "purchase_gst_itc": round(purchase_gst_itc, 2),
@@ -177,20 +180,43 @@ def handle_get(handler, conn: sqlite3.Connection, user: dict, path: str, qs: dic
         return True
 
     if path == "/api/dashboard":
-        if user["role"] != "admin":
-            handler.send_json({"error": "Admin access required"}, 403)
+        if not authorize(handler, user, "dashboard"):
             return True
-        total_bills = conn.execute("SELECT COUNT(*) FROM bills").fetchone()[0]
-        b2b_rev = conn.execute("SELECT COALESCE(SUM(grand_total), 0) FROM bills WHERE bill_type='B2B'").fetchone()[0]
-        b2c_rev = conn.execute("SELECT COALESCE(SUM(grand_total), 0) FROM bills WHERE bill_type='B2C'").fetchone()[0]
-        to_collect = conn.execute("SELECT COALESCE(SUM(MAX(0, grand_total - amount_received)), 0) FROM bills WHERE delivery_status='DELIVERED' AND payment_status IN ('UNPAID', 'PARTIAL')").fetchone()[0]
-        delivered_to_collect = conn.execute("SELECT COALESCE(SUM(grand_total - amount_received), 0) FROM bills WHERE delivery_status='DELIVERED' AND payment_status IN ('UNPAID', 'PARTIAL')").fetchone()[0]
-        total_collected = conn.execute("SELECT COALESCE(SUM(grand_total), 0) FROM bills WHERE payment_status = 'PAID'").fetchone()[0]
-        paid_bill_count = conn.execute("SELECT COUNT(*) FROM bills WHERE payment_status = 'PAID'").fetchone()[0]
-        imported_paid = conn.execute("SELECT COALESCE(SUM(MAX(0, amount - remaining_amount)), 0), COUNT(*) FROM imported_sales_summaries WHERE LOWER(invoice_status)='paid'").fetchone()
-        total_collected += imported_paid[0]
-        paid_bill_count += imported_paid[1]
-        imported_sales_count, imported_sales_total = conn.execute("SELECT COUNT(*), COALESCE(SUM(amount), 0) FROM imported_sales_summaries").fetchone()
+        active_where = "COALESCE(status, 'ACTIVE') != 'CANCELLED'"
+        total_bills = conn.execute(f"SELECT COUNT(*) FROM bills WHERE {active_where}").fetchone()[0]
+        b2b_rev = conn.execute(f"SELECT COALESCE(SUM(grand_total), 0) FROM bills WHERE {active_where} AND bill_type='B2B'").fetchone()[0]
+        b2c_rev = conn.execute(f"SELECT COALESCE(SUM(grand_total), 0) FROM bills WHERE {active_where} AND bill_type='B2C'").fetchone()[0]
+        to_collect = conn.execute(
+            f"SELECT COALESCE(SUM(MAX(0, grand_total - amount_received)), 0) FROM bills WHERE {active_where} AND payment_status IN ('UNPAID', 'PARTIAL')"
+        ).fetchone()[0]
+        delivered_to_collect = conn.execute(
+            f"SELECT COALESCE(SUM(MAX(0, grand_total - amount_received)), 0) FROM bills WHERE {active_where} AND delivery_status='DELIVERED' AND payment_status IN ('UNPAID', 'PARTIAL')"
+        ).fetchone()[0]
+        total_collected = conn.execute(
+            f"SELECT COALESCE(SUM(amount_received), 0) FROM bills WHERE {active_where}"
+        ).fetchone()[0]
+        paid_bill_count = conn.execute(
+            f"SELECT COUNT(*) FROM bills WHERE {active_where} AND payment_status = 'PAID'"
+        ).fetchone()[0]
+        partial_bill_count = conn.execute(
+            f"SELECT COUNT(*) FROM bills WHERE {active_where} AND payment_status = 'PARTIAL'"
+        ).fetchone()[0]
+        unpaid_bill_count = conn.execute(
+            f"SELECT COUNT(*) FROM bills WHERE {active_where} AND payment_status = 'UNPAID'"
+        ).fetchone()[0]
+        unpromoted_cnt, unpromoted_tot, unpromoted_rec, unpromoted_rem = conn.execute(
+            """SELECT COUNT(*), COALESCE(SUM(amount), 0), COALESCE(SUM(MAX(0, amount - remaining_amount)), 0), COALESCE(SUM(MAX(0, remaining_amount)), 0)
+               FROM imported_sales_summaries
+               WHERE id NOT IN (SELECT source_summary_id FROM bills WHERE source_summary_id IS NOT NULL)
+                 AND invoice_number NOT IN (SELECT bill_number FROM bills)"""
+        ).fetchone()
+        total_collected += unpromoted_rec
+        to_collect += unpromoted_rem
+        delivered_to_collect += unpromoted_rem
+        historical_cnt, historical_tot = conn.execute(
+            f"SELECT COUNT(*), COALESCE(SUM(grand_total), 0) FROM bills WHERE {active_where} AND COALESCE(is_historical, 0) = 1"
+        ).fetchone()
+
         purchase_to_pay = conn.execute("SELECT COALESCE(SUM(MAX(0, grand_total - amount_paid)), 0) FROM purchase_invoices WHERE payment_status IN ('UNPAID', 'PARTIAL')").fetchone()[0]
         expense_unpaid = conn.execute("SELECT COALESCE(SUM(total_amount), 0) FROM expenses WHERE payment_status = 'UNPAID'").fetchone()[0]
         mfg_unbilled = conn.execute("SELECT COALESCE(SUM(amount), 0) FROM manufacturer_costs WHERE billed_to_client = 0").fetchone()[0]
@@ -200,7 +226,8 @@ def handle_get(handler, conn: sqlite3.Connection, user: dict, path: str, qs: dic
         pending_orders = conn.execute("SELECT COUNT(*) FROM client_orders WHERE status='PENDING'").fetchone()[0]
         latest_txns = rows_to_list(
             conn.execute(
-                "SELECT id, bill_date, bill_type, bill_number, customer_name, grand_total, payment_status, delivery_status, public_token FROM bills ORDER BY id DESC LIMIT 6"
+                f"""SELECT id, bill_date, due_date, bill_type, bill_number, customer_name, grand_total, amount_received, payment_status, delivery_status, public_token
+                    FROM bills WHERE {active_where} ORDER BY bill_date DESC, id DESC LIMIT 8"""
             ).fetchall()
         )
         low_stock = rows_to_list(
@@ -208,10 +235,37 @@ def handle_get(handler, conn: sqlite3.Connection, user: dict, path: str, qs: dic
                 "SELECT id, sku, name, stock_qty, reserved_qty, (stock_qty - reserved_qty) AS available_qty, low_stock_threshold FROM products WHERE is_active=1 AND (stock_qty - reserved_qty) <= low_stock_threshold"
             ).fetchall()
         )
+
+        # Monthly Sales vs Purchases & Expenses series (last 6 active months)
+        month_buckets: dict[str, dict] = {}
+        for mrow in conn.execute(
+            f"SELECT substr(bill_date, 1, 7) AS m, COALESCE(SUM(grand_total), 0) AS tot FROM bills WHERE {active_where} AND length(bill_date) >= 7 GROUP BY m"
+        ).fetchall():
+            month_buckets.setdefault(mrow["m"], {"month": mrow["m"], "sales": 0.0, "purchases": 0.0, "expenses": 0.0})["sales"] = round(float(mrow["tot"]), 2)
+        for mrow in conn.execute(
+            "SELECT substr(purchase_date, 1, 7) AS m, COALESCE(SUM(grand_total), 0) AS tot FROM purchase_invoices WHERE length(purchase_date) >= 7 GROUP BY m"
+        ).fetchall():
+            month_buckets.setdefault(mrow["m"], {"month": mrow["m"], "sales": 0.0, "purchases": 0.0, "expenses": 0.0})["purchases"] = round(float(mrow["tot"]), 2)
+        for mrow in conn.execute(
+            "SELECT substr(expense_date, 1, 7) AS m, COALESCE(SUM(total_amount), 0) AS tot FROM expenses WHERE length(expense_date) >= 7 GROUP BY m"
+        ).fetchall():
+            month_buckets.setdefault(mrow["m"], {"month": mrow["m"], "sales": 0.0, "purchases": 0.0, "expenses": 0.0})["expenses"] = round(float(mrow["tot"]), 2)
+
+        sorted_months = sorted(month_buckets.keys())[-6:]
+        series = []
+        for ym in sorted_months:
+            try:
+                lbl = datetime.strptime(ym + "-01", "%Y-%m-%d").strftime("%b '%y")
+            except ValueError:
+                lbl = ym
+            entry = month_buckets[ym]
+            series.append({"month": ym, "label": lbl, "sales": entry["sales"], "purchases": entry["purchases"], "expenses": entry["expenses"]})
+
         handler.send_json({
-            "total_bills": total_bills,
+            "total_bills": total_bills + unpromoted_cnt,
             "b2b_revenue": round(b2b_rev, 2),
             "b2c_revenue": round(b2c_rev, 2),
+            "total_sales": round(b2b_rev + b2c_rev + unpromoted_tot, 2),
             "to_collect": round(to_collect, 2),
             "delivered_to_collect": round(delivered_to_collect, 2),
             "to_pay": round(to_pay, 2),
@@ -220,11 +274,21 @@ def handle_get(handler, conn: sqlite3.Connection, user: dict, path: str, qs: dic
             "expense_total": round(expense_total, 2),
             "total_collected": round(total_collected, 2),
             "paid_bill_count": paid_bill_count,
-            "imported_sales_count": imported_sales_count,
-            "imported_sales_total": round(imported_sales_total, 2),
+            "partial_bill_count": partial_bill_count,
+            "unpaid_bill_count": unpaid_bill_count,
+            "imported_sales_count": historical_cnt + unpromoted_cnt,
+            "imported_sales_total": round(historical_tot + unpromoted_tot, 2),
             "pending_orders": pending_orders,
             "latest_transactions": latest_txns,
             "low_stock_items": low_stock,
+            "sales_vs_purchases_series": series,
+            "collection_breakdown": {
+                "collected": round(total_collected, 2),
+                "to_collect": round(to_collect, 2),
+                "paid_count": paid_bill_count,
+                "partial_count": partial_bill_count,
+                "unpaid_count": unpaid_bill_count,
+            },
             "last_updated": now_iso(),
         })
         return True
@@ -232,8 +296,10 @@ def handle_get(handler, conn: sqlite3.Connection, user: dict, path: str, qs: dic
     return False
 
 
-def handle_post(handler, conn: sqlite3.Connection, path: str, body: dict) -> bool:
+def handle_post(handler, conn: sqlite3.Connection, user: dict, path: str, body: dict) -> bool:
     if path == "/api/settings":
+        if not authorize(handler, user, "settings"):
+            return True
         for k, v in body.items():
             if k in ALLOWED_SETTINGS:
                 conn.execute("INSERT OR REPLACE INTO settings(key, value) VALUES (?, ?)", (k, str(v)))
@@ -241,6 +307,8 @@ def handle_post(handler, conn: sqlite3.Connection, path: str, body: dict) -> boo
         return True
 
     if path == "/api/manufacturer-costs":
+        if not authorize(handler, user, "expenses"):
+            return True
         mfg = (body.get("manufacturer_name") or "").strip()
         desc = (body.get("description") or "").strip()
         amt = float(body.get("amount") or 0)

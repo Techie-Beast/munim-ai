@@ -1,5 +1,5 @@
 /* Purchase invoices (stock-in + input GST) and Payment Out register */
-import { api, closeModal, esc, fmtINR, openModal, state, toast, triggerLoadAll, triggerRender } from "../state.js";
+import { api, closeModal, esc, fmtINR, isAiScanEnabled, openModal, state, toast, triggerLoadAll, triggerRender } from "../state.js";
 import { formatBillDate } from "../print.js";
 import { matchCatalogProduct, matchPartyByNameOrGstin, runBillScan } from "../scan.js";
 import { isNetworkError, queueOfflineMutation } from "../sync.js";
@@ -49,7 +49,7 @@ export function renderPurchases() {
 
   return `
     <div class="topbar">
-      <h2>Purchase Invoices</h2>
+      <h2>Purchase Invoices (${base.length})</h2>
       <div style="display:flex;gap:8px;flex-wrap:wrap;">
         <button class="btn btn-outline" onclick="switchTab('payments_out')">Payment Out</button>
         <button class="btn btn-primary" onclick="openCreatePurchaseModal()">+ Create Purchase Invoice</button>
@@ -63,6 +63,7 @@ export function renderPurchases() {
     <div class="invoice-toolbar">
       <label class="invoice-search"><span aria-hidden="true">⌕</span><input type="search" placeholder="Search purchase #, supplier, bill #" value="${esc(state.purchaseSearch)}" oninput="state.purchaseSearch=this.value;renderApp()" /></label>
       <div class="invoice-toolbar-spacer"></div>
+      <span class="list-count-pill">Showing ${filtered.length} of ${base.length}</span>
       <button class="btn btn-primary" onclick="openCreatePurchaseModal()">+ New Purchase Invoice</button>
     </div>
     <div class="card invoice-table-card">
@@ -226,6 +227,10 @@ export function handlePurchaseScanFile(input) {
 }
 
 export async function runPurchaseScan() {
+  if (!isAiScanEnabled()) {
+    toast("AI Bill Scan is disabled until a Gemini API key is configured in Settings.", true);
+    return;
+  }
   if (!pendingPurchaseFile) {
     toast("Select a purchase bill PDF or photo first.", true);
     return;
@@ -309,14 +314,14 @@ export function renderPurchaseEditor() {
         </header>
         <div class="invoice-editor-body">
           <aside class="invoice-editor-rail">
-            <section class="invoice-scan-panel">
-              <div class="invoice-scan-title"><span class="invoice-scan-icon">✦</span><div><strong>Scan Supplier Bill</strong><small>Gemini AI + Local PDF</small></div></div>
-              <label class="invoice-scan-drop" style="cursor:pointer;">
-                <input type="file" accept=".pdf,image/jpeg,image/png,image/webp" hidden onchange="handlePurchaseScanFile(this)" />
-                <strong>▤</strong><span>Choose PDF or bill photo</span><small id="purchase-scan-file-name">${esc(pendingPurchaseFile?.name || "PDF, JPG, PNG · max 5 MB")}</small>
+            <section class="invoice-scan-panel ${!isAiScanEnabled() ? "scan-disabled" : ""}">
+              <div class="invoice-scan-title"><span class="invoice-scan-icon">✦</span><div><strong>Scan Supplier Bill</strong><small>${isAiScanEnabled() ? "Gemini AI Scan" : "Add-On Disabled"}</small></div></div>
+              <label class="invoice-scan-drop" style="${isAiScanEnabled() ? "cursor:pointer;" : "opacity:.55;cursor:not-allowed;"}">
+                <input type="file" accept=".pdf,image/jpeg,image/png,image/webp" hidden ${!isAiScanEnabled() ? "disabled" : ""} onchange="handlePurchaseScanFile(this)" />
+                <strong>▤</strong><span>${isAiScanEnabled() ? "Choose PDF or bill photo" : "Gemini Key Required"}</span><small id="purchase-scan-file-name">${esc(pendingPurchaseFile?.name || "PDF, JPG, PNG · max 5 MB")}</small>
               </label>
-              <button id="purchase-scan-btn" class="btn btn-primary invoice-scan-proceed" type="button" onclick="runPurchaseScan()">Scan &amp; Autofill</button>
-              <p id="purchase-scan-status" class="invoice-scan-status">${state.settings.gemini_api_key ? "Gemini AI key ready for photos & PDFs." : "No Gemini key set (PDF text fallback works offline; add key in Settings for photos)."}</p>
+              <button id="purchase-scan-btn" class="btn btn-primary invoice-scan-proceed" type="button" ${!isAiScanEnabled() ? "disabled" : ""} onclick="runPurchaseScan()">${isAiScanEnabled() ? "Scan & Autofill" : "Scan Disabled"}</button>
+              <p id="purchase-scan-status" class="invoice-scan-status">${isAiScanEnabled() ? "Gemini AI key active for photos & PDFs." : "AI Bill Scan is disabled until a Gemini API key is configured in Settings."}</p>
             </section>
             <div class="invoice-rail-tip"><strong>Stock &amp; ITC</strong><span>Linked catalog items automatically add quantity to Inventory on save.</span><span>Review all scanned values before saving.</span></div>
           </aside>
@@ -427,7 +432,7 @@ export function renderPaymentsOut() {
   const totalOut = (state.paymentsOut || []).reduce((s, p) => s + Number(p.amount || 0), 0);
   return `
     <div class="topbar">
-      <h2>Payment Out (Supplier Payments)</h2>
+      <h2>Payment Out (${(state.paymentsOut || []).length} Supplier Payments)</h2>
       <div style="display:flex;gap:8px;">
         <button class="btn btn-outline" onclick="switchTab('purchases')">Purchase Invoices</button>
         <button class="btn btn-primary" onclick="openRecordPaymentOutModal()">+ Record Payment Out</button>
