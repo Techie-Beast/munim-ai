@@ -656,6 +656,36 @@ class TestVanyaBill(unittest.TestCase):
         _, alogs = self.req("GET", "/api/audit-logs", token=tok)
         self.assertGreaterEqual(len(alogs["logs"]), 1)
 
+        # 5. Zero/negative stock invoicing + inline restock
+        _, zprod = self.req("POST", "/api/products", {
+            "sku": "NEG-BILL-SKU",
+            "name": "On-the-Way Procured SKU",
+            "item_type": "PRODUCT",
+            "b2c_price": 100.0,
+            "b2b_price": 90.0,
+            "gst_rate": 18.0,
+            "stock_qty": 0,
+        }, token=tok)
+        neg_code, neg_bill = self.req("POST", "/api/bills", {
+            "customer_name": "Walk-in Zero Stock Buyer",
+            "items": [{"product_id": zprod["id"], "qty": 4, "unit_price": 100.0, "gst_rate": 18.0}],
+        }, token=tok)
+        self.assertEqual(neg_code, 201)
+        _, p_neg = self.req("GET", "/api/products", token=tok)
+        z_after_bill = [x for x in p_neg["products"] if x["id"] == zprod["id"]][0]
+        self.assertEqual(z_after_bill["stock_qty"], -4)
+        edit_neg_code, _ = self.req("PUT", f"/api/bills/{neg_bill['id']}", {
+            "customer_name": "Walk-in Zero Stock Buyer",
+            "items": [{"product_id": zprod["id"], "qty": 6, "unit_price": 100.0, "gst_rate": 18.0}],
+        }, token=tok)
+        self.assertEqual(edit_neg_code, 200)
+        _, p_neg2 = self.req("GET", "/api/products", token=tok)
+        z_after_edit = [x for x in p_neg2["products"] if x["id"] == zprod["id"]][0]
+        self.assertEqual(z_after_edit["stock_qty"], -6)
+        add1_code, add1 = self.req("POST", f"/api/products/{zprod['id']}/stock", {"mode": "ADD", "qty": 10, "note": "Procured on delivery route"}, token=tok)
+        self.assertEqual(add1_code, 200)
+        self.assertEqual(add1["stock_qty"], 4)
+
 
 if __name__ == "__main__":
     unittest.main()

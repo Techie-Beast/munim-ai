@@ -234,7 +234,7 @@ def handle_admin_post(handler, conn: sqlite3.Connection, user: dict, path: str, 
             if not prod:
                 raise ValueError("Product not found")
             new_qty = prod["stock_qty"] + delta
-            if new_qty < prod["reserved_qty"]:
+            if delta < 0 and new_qty < prod["reserved_qty"]:
                 raise ValueError(f"Cannot reduce main stock below reserved quantity ({prod['reserved_qty']})")
             now = now_iso()
             conn.execute("UPDATE products SET stock_qty = ?, updated_at = ? WHERE id = ?", (new_qty, now, pid))

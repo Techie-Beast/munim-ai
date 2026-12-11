@@ -96,11 +96,14 @@ export function renderPosBilling() {
         </div>
         <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:8px;margin-bottom:14px;max-height:220px;overflow-y:auto;">
           ${catalog.slice(0, 24).map((p) => `
-            <button type="button" class="btn btn-outline" style="flex-direction:column;align-items:flex-start;gap:2px;padding:8px 10px;text-align:left;" onclick="posAddProduct(${p.id})">
-              <strong style="font-size:12px;">${esc(p.name)}</strong>
-              <small class="muted">${esc(p.sku)} · ${p.available_qty} avail</small>
+            <div class="btn btn-outline" style="flex-direction:column;align-items:flex-start;gap:2px;padding:8px 10px;text-align:left;cursor:pointer;" onclick="posAddProduct(${p.id})">
+              <div style="display:flex;justify-content:space-between;align-items:flex-start;width:100%;gap:4px;">
+                <strong style="font-size:12px;">${esc(p.name)}</strong>
+                ${p.item_type !== "SERVICE" ? `<button type="button" class="btn btn-sm btn-outline" style="padding:1px 5px;font-size:10px;flex-shrink:0;" onclick="event.stopPropagation();openPosQuickStock(${p.id})">+ Stock</button>` : ""}
+              </div>
+              <small style="color:${p.item_type !== "SERVICE" && Number(p.available_qty || 0) <= 0 ? "#dc2626" : "#64748b"};">${esc(p.sku)} · ${p.item_type === "SERVICE" ? "Service" : `${p.available_qty} avail`}</small>
               <span style="color:#4f46e5;font-weight:700;font-size:12.5px;">${fmtINR(p.b2c_price || p.b2b_price)}</span>
-            </button>`).join("") || `<p class="muted">No items match.</p>`}
+            </div>`).join("") || `<p class="muted">No items match.</p>`}
         </div>
         <div class="table-wrap">
           <table class="pos-cart-table">
@@ -172,14 +175,47 @@ export function posSelectParty(cid) {
 export function posAddProduct(pid) {
   const p = (state.products || []).find((x) => Number(x.id) === Number(pid));
   if (!p) return;
-  if (p.item_type !== "SERVICE" && Number(p.available_qty || 0) <= 0) {
-    toast(`Notice: ${p.name} has 0 available stock.`, true);
-    return;
-  }
   const ex = curPos().items.find((x) => Number(x.product_id) === Number(p.id));
   if (ex) ex.qty += 1;
-  else curPos().items.push({ product_id: p.id, sku: p.sku, item_name: p.name, hsn_code: p.hsn_code, unit: p.unit, qty: 1, unit_price: Number(p.b2c_price || p.b2b_price || 0), discount_pct: 0, gst_rate: Number(p.gst_rate || 0) });
+  else {
+    curPos().items.push({ product_id: p.id, sku: p.sku, item_name: p.name, hsn_code: p.hsn_code, unit: p.unit, qty: 1, unit_price: Number(p.b2c_price || p.b2b_price || 0), discount_pct: 0, gst_rate: Number(p.gst_rate || 0) });
+    if (p.item_type !== "SERVICE" && Number(p.available_qty || 0) <= 0) {
+      toast(`${p.name} added (stock: ${p.available_qty} — will deduct into negative)`);
+    }
+  }
   triggerRender();
+}
+
+export function openPosQuickStock(pid) {
+  const p = (state.products || []).find((x) => Number(x.id) === Number(pid));
+  if (!p) return;
+  openModal(`Add Stock — ${p.name}`, `
+    <form onsubmit="submitPosQuickStock(event, ${p.id})">
+      <p class="muted" style="margin-top:0;">Current Stock: <strong>${p.stock_qty} ${esc(p.unit || "")}</strong> (Available: <strong>${p.available_qty}</strong>)</p>
+      <div class="form-grid">
+        <div class="field"><label>Quantity to Add (+)</label><input id="pos-qs-qty" type="number" min="1" required value="10" /></div>
+        <div class="field"><label>Note</label><input id="pos-qs-note" value="Procured / added at POS counter" /></div>
+      </div>
+      <div style="display:flex;justify-content:flex-end;gap:8px;">
+        <button type="button" class="btn btn-outline" onclick="closeModal()">Cancel</button>
+        <button type="submit" class="btn btn-primary">Add Stock</button>
+      </div>
+    </form>`);
+}
+
+export async function submitPosQuickStock(e, pid) {
+  e.preventDefault();
+  try {
+    const qty = parseInt(document.getElementById("pos-qs-qty")?.value || 0, 10);
+    const note = (document.getElementById("pos-qs-note")?.value || "").trim();
+    await api(`/api/products/${pid}/stock`, { method: "POST", body: JSON.stringify({ mode: "ADD", qty, note }) });
+    closeModal();
+    toast(`Added +${qty} units`);
+    await triggerLoadAll();
+    triggerRender();
+  } catch (err) {
+    toast(err.message, true);
+  }
 }
 export function posUpdateItem(idx, key, val) {
   const it = curPos().items[idx];

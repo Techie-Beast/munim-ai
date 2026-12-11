@@ -238,19 +238,14 @@ def create_bill_in_tx(conn: sqlite3.Connection, body: dict) -> tuple[int, str, s
             prod = conn.execute("SELECT * FROM products WHERE id = ?", (int(pid),)).fetchone()
             if not prod:
                 raise ValueError(f"Product {pid} not found")
-            avail = prod["stock_qty"] - prod["reserved_qty"]
-            if avail < qty:
-                raise ValueError(
-                    f"Insufficient available stock for {prod['name']} (Available: {avail}, Requested: {qty}). "
-                    "Use '+ Quick Add Stock' on the invoice to add stock on the fly!"
+            if dict(prod).get("item_type", "PRODUCT") != "SERVICE":
+                new_stock = int(prod["stock_qty"]) - qty
+                conn.execute("UPDATE products SET stock_qty = ?, updated_at = ? WHERE id = ?", (new_stock, now, prod["id"]))
+                conn.execute(
+                    """INSERT INTO stock_ledger(product_id, change_type, qty_delta, reserved_delta, balance_after, reserved_after, reference_type, reference_id, note, created_at)
+                       VALUES (?, 'SALE', ?, 0, ?, ?, 'BILL', ?, ?, ?)""",
+                    (prod["id"], -qty, new_stock, prod["reserved_qty"], bill_num, f"{bill_type} Invoice {bill_num}", now),
                 )
-            new_stock = prod["stock_qty"] - qty
-            conn.execute("UPDATE products SET stock_qty = ?, updated_at = ? WHERE id = ?", (new_stock, now, prod["id"]))
-            conn.execute(
-                """INSERT INTO stock_ledger(product_id, change_type, qty_delta, reserved_delta, balance_after, reserved_after, reference_type, reference_id, note, created_at)
-                   VALUES (?, 'SALE', ?, 0, ?, ?, 'BILL', ?, ?, ?)""",
-                (prod["id"], -qty, new_stock, prod["reserved_qty"], bill_num, f"{bill_type} Invoice {bill_num}", now),
-            )
             sku = prod["sku"]
             iname = iname or prod["name"]
             hsn = hsn or prod["hsn_code"]
@@ -679,7 +674,7 @@ def handle_post(handler, conn: sqlite3.Connection, user: dict, path: str, body: 
                     if not it["product_id"]:
                         continue
                     prod = conn.execute("SELECT * FROM products WHERE id = ?", (it["product_id"],)).fetchone()
-                    if not prod:
+                    if not prod or dict(prod).get("item_type", "PRODUCT") == "SERVICE":
                         continue
                     new_stock = int(prod["stock_qty"]) + int(it["qty"])
                     conn.execute("UPDATE products SET stock_qty = ?, updated_at = ? WHERE id = ?", (new_stock, now, prod["id"]))
@@ -939,7 +934,7 @@ def handle_put(handler, conn: sqlite3.Connection, user: dict, path: str, body: d
                 if not old_item["product_id"]:
                     continue
                 product = conn.execute("SELECT * FROM products WHERE id = ?", (old_item["product_id"],)).fetchone()
-                if not product:
+                if not product or dict(product).get("item_type", "PRODUCT") == "SERVICE":
                     continue
                 new_stock = int(product["stock_qty"]) + int(old_item["qty"])
                 conn.execute("UPDATE products SET stock_qty = ?, updated_at = ? WHERE id = ?", (new_stock, now, product["id"]))
@@ -965,16 +960,14 @@ def handle_put(handler, conn: sqlite3.Connection, user: dict, path: str, body: d
                     product = conn.execute("SELECT * FROM products WHERE id = ?", (int(product_id),)).fetchone()
                     if not product:
                         raise ValueError(f"Product {product_id} not found")
-                    available = int(product["stock_qty"]) - int(product["reserved_qty"])
-                    if available < qty:
-                        raise ValueError(f"Insufficient available stock for {product['name']} (Available: {available}, Requested: {qty})")
-                    new_stock = int(product["stock_qty"]) - qty
-                    conn.execute("UPDATE products SET stock_qty = ?, updated_at = ? WHERE id = ?", (new_stock, now, product["id"]))
-                    conn.execute(
-                        """INSERT INTO stock_ledger(product_id, change_type, qty_delta, reserved_delta, balance_after, reserved_after, reference_type, reference_id, note, created_at)
-                           VALUES (?, 'INVOICE_EDIT_SALE', ?, 0, ?, ?, 'BILL', ?, ?, ?)""",
-                        (product["id"], -qty, new_stock, product["reserved_qty"], bill["bill_number"], f"Applied edited invoice {bill['bill_number']}", now),
-                    )
+                    if dict(product).get("item_type", "PRODUCT") != "SERVICE":
+                        new_stock = int(product["stock_qty"]) - qty
+                        conn.execute("UPDATE products SET stock_qty = ?, updated_at = ? WHERE id = ?", (new_stock, now, product["id"]))
+                        conn.execute(
+                            """INSERT INTO stock_ledger(product_id, change_type, qty_delta, reserved_delta, balance_after, reserved_after, reference_type, reference_id, note, created_at)
+                               VALUES (?, 'INVOICE_EDIT_SALE', ?, 0, ?, ?, 'BILL', ?, ?, ?)""",
+                            (product["id"], -qty, new_stock, product["reserved_qty"], bill["bill_number"], f"Applied edited invoice {bill['bill_number']}", now),
+                        )
                     sku = product["sku"]
                     item_name = item_name or product["name"]
                     hsn_code = hsn_code or product["hsn_code"]

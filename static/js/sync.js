@@ -93,8 +93,8 @@ export async function applyPendingOutboxToState() {
       items.forEach((it) => {
         const prod = state.products.find((pr) => Number(pr.id) === Number(it.product_id));
         if (prod) {
-          prod.stock_qty = Math.max(0, Number(prod.stock_qty || 0) - Number(it.qty || 0));
-          prod.available_qty = Math.max(0, prod.stock_qty - Number(prod.reserved_qty || 0));
+          prod.stock_qty = Number(prod.stock_qty || 0) - Number(it.qty || 0);
+          prod.available_qty = prod.stock_qty - Number(prod.reserved_qty || 0);
         }
       });
     } else if (op.type === "CREATE_EXPENSE" && !state.expenses.some((e) => e.offline_op_id === op.op_id)) {

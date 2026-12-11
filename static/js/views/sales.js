@@ -823,6 +823,8 @@ export function updateDraftBillItem(index, key, value) {
   const net = Number(item.qty || 0) * Number(item.unit_price || 0) * (1 - Number(item.discount_pct || 0) / 100);
   const lineTotal = document.getElementById(`invoice-line-total-${index}`);
   if (lineTotal) lineTotal.textContent = fmtINR(net * (1 + rate / 100));
+  const lineStock = document.getElementById(`invoice-line-stock-${index}`);
+  if (lineStock) lineStock.innerHTML = renderBillLineStockCellHTML(product, item, index);
 }
 
 export function addBillDraftItem(productId) {
@@ -867,7 +869,11 @@ export function renderBillItemPickerRows() {
   const rows = state.products.filter((product) => [product.sku, product.name, product.hsn_code, product.category].join(" ").toLocaleLowerCase().includes(query));
   list.innerHTML = rows.map((product) => {
     const price = getEffectiveProductPrice(product, draftBillForm.bill_type);
-    return `<div class="invoice-picker-row"><div><strong>${esc(product.name)}</strong><small>${esc(product.sku)} · HSN ${esc(product.hsn_code || "—")}</small></div><span>${product.available_qty} ${esc(product.unit || "units")}</span><strong>${fmtINR(price)}</strong><button type="button" class="btn btn-sm btn-outline" onclick="addBillDraftItem(${product.id})">+ Add</button></div>`;
+    const isService = product.item_type === "SERVICE";
+    const avail = Number(product.available_qty ?? 0);
+    const stockStyle = !isService && avail <= 0 ? `style="color:#dc2626;font-weight:600;"` : "";
+    const stockText = isService ? "Service" : `${avail} ${esc(product.unit || "units")}${avail <= 0 ? " (neg ok)" : ""}`;
+    return `<div class="invoice-picker-row"><div><strong>${esc(product.name)}</strong><small>${esc(product.sku)} · HSN ${esc(product.hsn_code || "—")}</small></div><span ${stockStyle}>${stockText}</span><strong>${fmtINR(price)}</strong><div class="invoice-picker-actions">${!isService ? `<button type="button" class="btn btn-sm btn-outline" onclick="openInlineQuickStock(${product.id})">+ Stock</button>` : ""}<button type="button" class="btn btn-sm btn-outline" onclick="addBillDraftItem(${product.id})">+ Add</button></div></div>`;
   }).join("") || `<div class="invoice-picker-empty">No matching items.</div>`;
 }
 
@@ -932,6 +938,17 @@ export function refreshBillSummary() {
   if (balance) balance.textContent = fmtINR(Math.max(0, totals.total - receivedAmount));
 }
 
+function renderBillLineStockCellHTML(product, item, index) {
+  if (!product) return `<span>—</span>`;
+  if (product.item_type === "SERVICE") return `<span class="badge badge-paid">Service</span>`;
+  const avail = Number(product.available_qty ?? 0);
+  const qty = Math.max(1, Number(item?.qty || 1));
+  const unitLabel = esc(product.unit || item?.unit || "");
+  const color = avail <= 0 ? "#dc2626" : avail < qty ? "#b45309" : "inherit";
+  const warn = avail < qty ? `<small style="display:block;color:#b45309;font-size:10px;">After bill: ${avail - qty}</small>` : "";
+  return `<span style="color:${color};font-weight:${avail < qty ? "600" : "400"};">${avail} ${unitLabel}</span>${warn}<button type="button" class="btn btn-sm btn-outline" style="padding:2px 6px;font-size:10.5px;margin-top:3px;" onclick="openInlineQuickStock(${product.id}, ${index})">+ Stock</button>`;
+}
+
 export function renderBillItemRows() {
   const body = document.getElementById("invoice-item-rows");
   if (!body) return;
@@ -945,7 +962,7 @@ export function renderBillItemRows() {
       <td data-label="No.">${index + 1}</td>
       <td data-label="Item"><strong>${esc(product?.name || item.item_name || "Item")}</strong><small>${esc(product?.sku || item.sku || "")}</small></td>
       <td data-label="HSN">${esc(product?.hsn_code || item.hsn_code || "—")}</td>
-      <td data-label="Stock">${product?.available_qty ?? "—"} ${esc(product?.unit || item.unit || "")}</td>
+      <td data-label="Stock" id="invoice-line-stock-${index}">${renderBillLineStockCellHTML(product, item, index)}</td>
       <td data-label="Qty"><input aria-label="Quantity for item ${index + 1}" type="number" min="1" value="${Number(item.qty || 1)}" oninput="updateDraftBillItem(${index}, 'qty', this.value)" /></td>
       <td data-label="Rate"><input aria-label="Price for item ${index + 1}" type="number" min="0" step="0.01" value="${Number(item.unit_price || 0)}" oninput="updateDraftBillItem(${index}, 'unit_price', this.value)" /></td>
       <td data-label="Disc %"><input aria-label="Discount percent for item ${index + 1}" type="number" min="0" max="100" step="0.5" style="width:62px;" value="${discPct}" oninput="updateDraftBillItem(${index}, 'discount_pct', this.value)" /></td>
@@ -1064,7 +1081,7 @@ export function renderCreateBillModal() {
               <button id="sales-scan-btn" class="btn btn-primary invoice-scan-proceed" type="button" ${!aiEnabled ? "disabled" : ""} onclick="runSalesScan()">${aiEnabled ? "Scan & Autofill" : "Scan Disabled"}</button>
               <p id="invoice-scan-status" class="invoice-scan-status">${aiEnabled ? "Gemini AI key active for photos & PDFs." : "AI Smart Bill Scan is disabled until a Gemini API key is configured in Settings."}</p>
             </section>
-            <div class="invoice-rail-tip"><strong>Quick tips</strong><span>Unified numbering (${esc(state.settings.invoice_prefix || "VT/IN/26-27/")}).</span><span>Default due date is bill date + ${defDays} days.</span><span>B2B invoices require Customer GSTIN.</span></div>
+            <div class="invoice-rail-tip"><strong>Quick tips</strong><span>Unified numbering (${esc(state.settings.invoice_prefix || "VT/IN/26-27/")}).</span><span>Default due date is bill date + ${defDays} days.</span><span>Low/0 stock items can still be billed (stock goes negative) or topped up inline via <strong>+ Stock</strong>.</span></div>
           </aside>
           <main class="invoice-editor-main">
             ${createBillPreview ? renderBillPreview() : `
@@ -1167,6 +1184,33 @@ export function renderCreateBillModal() {
         </div>
       </form>
       <div class="invoice-item-picker" id="bill-item-picker"><div class="invoice-item-picker-dialog"><div class="invoice-picker-header"><div><small>PRODUCT CATALOG</small><h2>Add Items to Invoice</h2></div><button type="button" class="icon-action" aria-label="Close item picker" onclick="closeBillItemPicker()">×</button></div><div class="invoice-picker-tools"><input id="bill-item-search" type="search" placeholder="Search item, SKU, HSN or category" oninput="renderBillItemPickerRows()" /><button type="button" class="btn btn-outline" onclick="closeBillItemPicker()">Done</button></div><div class="invoice-picker-list" id="bill-item-list"></div></div></div>
+      <div class="invoice-item-picker" id="bill-quick-stock-dialog" style="z-index:40;">
+        <div class="invoice-item-picker-dialog" style="width:min(440px,100%);">
+          <div class="invoice-picker-header">
+            <div><small>ADD STOCK ON THE FLY</small><h2 id="qs-item-title">Add Stock</h2></div>
+            <button type="button" class="icon-action" aria-label="Close quick add stock" onclick="closeInlineQuickStock()">×</button>
+          </div>
+          <div style="padding:0 18px 18px;display:grid;gap:10px;">
+            <input type="hidden" id="qs-pid" />
+            <div style="display:flex;justify-content:space-between;background:#f8fafc;border:1px solid #e2e8f0;border-radius:7px;padding:9px 12px;font-size:12.5px;">
+              <div><small class="muted" style="display:block;">Current Stock</small><strong id="qs-curr-stock">0</strong></div>
+              <div style="text-align:right;"><small class="muted" style="display:block;">Updated Stock</small><strong id="qs-new-stock" style="color:#15803d;">0</strong></div>
+            </div>
+            <div class="field" style="margin:0;">
+              <label>Quantity to Add (+)</label>
+              <input id="qs-qty" type="number" min="1" step="1" value="10" oninput="updateInlineQuickStockPreview()" onkeydown="if(event.key==='Enter'){event.preventDefault();submitInlineQuickStock();}" />
+            </div>
+            <div class="field" style="margin:0;">
+              <label>Remarks / Procurement Note</label>
+              <input id="qs-note" value="Procured / added while billing" onkeydown="if(event.key==='Enter'){event.preventDefault();submitInlineQuickStock();}" />
+            </div>
+            <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:4px;">
+              <button type="button" class="btn btn-outline" onclick="closeInlineQuickStock()">Cancel</button>
+              <button type="button" class="btn btn-primary" onclick="submitInlineQuickStock()">Add Stock</button>
+            </div>
+          </div>
+        </div>
+      </div>
     </div>`;
   const scroller = document.querySelector(".invoice-editor-screen");
   if (scroller && prevScroll > 0) scroller.scrollTop = prevScroll;
@@ -1267,23 +1311,66 @@ export function setCreateBillPreview(val) {
   renderCreateBillModal();
 }
 
-export async function quickAddStockOnFly(rowIdx) {
-  const pid = draftBillItems[rowIdx]?.product_id;
+export function openInlineQuickStock(productId, rowIdx = null) {
+  const pid = productId || draftBillItems[rowIdx]?.product_id;
   if (!pid) return;
   const prod = state.products.find((p) => String(p.id) === String(pid));
-  const qtyStr = prompt(`Add stock on the fly for ${prod?.name || "item"} (Current available: ${prod?.available_qty ?? 0}):`, "50");
-  if (!qtyStr) return;
-  const delta = parseInt(qtyStr, 10);
-  if (!delta) return;
+  if (!prod) return;
+  const dialog = document.getElementById("bill-quick-stock-dialog");
+  if (!dialog) return;
+  const curQty = Number(prod.stock_qty || 0);
+  const rowNeeded = rowIdx !== null ? Math.max(0, Number(draftBillItems[rowIdx]?.qty || 1) - Number(prod.available_qty || 0)) : 0;
+  const suggested = rowNeeded > 0 ? rowNeeded : 10;
+  document.getElementById("qs-pid").value = String(prod.id);
+  document.getElementById("qs-item-title").textContent = `${prod.name} (${prod.sku})`;
+  document.getElementById("qs-curr-stock").textContent = `${curQty} ${prod.unit || ""}`;
+  document.getElementById("qs-curr-stock").dataset.base = String(curQty);
+  document.getElementById("qs-curr-stock").dataset.unit = prod.unit || "";
+  const qtyEl = document.getElementById("qs-qty");
+  qtyEl.value = String(suggested);
+  document.getElementById("qs-note").value = "Procured / added while billing";
+  updateInlineQuickStockPreview();
+  dialog.classList.add("open");
+  qtyEl.focus();
+  qtyEl.select();
+}
+
+export function updateInlineQuickStockPreview() {
+  const base = Number(document.getElementById("qs-curr-stock")?.dataset.base || 0);
+  const unit = document.getElementById("qs-curr-stock")?.dataset.unit || "";
+  const delta = Math.max(0, parseInt(document.getElementById("qs-qty")?.value || 0, 10) || 0);
+  const preview = document.getElementById("qs-new-stock");
+  if (preview) preview.textContent = `${base + delta} ${unit}`;
+}
+
+export function closeInlineQuickStock() {
+  document.getElementById("bill-quick-stock-dialog")?.classList.remove("open");
+}
+
+export async function submitInlineQuickStock() {
+  const pid = document.getElementById("qs-pid")?.value;
+  const delta = parseInt(document.getElementById("qs-qty")?.value || 0, 10);
+  const note = (document.getElementById("qs-note")?.value || "Added on the fly during invoicing").trim();
+  if (!pid || !delta || delta <= 0) {
+    toast("Enter a positive quantity to add.", true);
+    return;
+  }
   try {
-    await api(`/api/products/${pid}/stock`, { method: "POST", body: JSON.stringify({ qty_delta: delta, note: "Added on the fly during invoicing" }) });
-    toast(`Added ${delta} units to ${prod.sku}`);
-    const p = await api("/api/products");
-    state.products = p.products;
-    if (document.getElementById("invoice-edit-form")) renderCreateBillModal();
+    await api(`/api/products/${pid}/stock`, { method: "POST", body: JSON.stringify({ mode: "ADD", qty: delta, note }) });
+    const prod = state.products.find((p) => String(p.id) === String(pid));
+    const pRes = await api("/api/products");
+    state.products = pRes.products || [];
+    closeInlineQuickStock();
+    toast(`Added +${delta} units to ${prod?.sku || "item"}`);
+    if (document.getElementById("invoice-item-rows")) renderBillItemRows();
+    if (document.getElementById("bill-item-list")) renderBillItemPickerRows();
   } catch (err) {
     toast(err.message, true);
   }
+}
+
+export function quickAddStockOnFly(rowIdx) {
+  openInlineQuickStock(draftBillItems[rowIdx]?.product_id, rowIdx);
 }
 
 export async function submitBill(e, saveAndNew = false) {
