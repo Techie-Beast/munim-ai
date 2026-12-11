@@ -731,8 +731,10 @@ html:has(.invoice-editor-screen), body:has(.invoice-editor-screen) { overflow: h
 .invoice-notes-card textarea { min-height: 95px; }
 .invoice-support-links { margin-top: 10px; padding-top: 10px; border-top: 1px solid #edf0f3; color: #7c8793; font-size: 10.5px; }
 .invoice-summary-card { position: sticky; top: 74px; }
-.invoice-cost-fields { display: grid; gap: 7px; margin-bottom: 12px; }
+.invoice-cost-fields { display: grid; gap: 8px; margin-bottom: 12px; }
 .invoice-cost-fields label { display: grid; grid-template-columns: 1fr 16px 110px; align-items: center; gap: 7px; color: #66717e; font-size: 11px; }
+.invoice-cost-block { display: grid; gap: 5px; padding-top: 6px; border-top: 1px dashed #eef0f3; }
+.invoice-cost-sub { display: flex; justify-content: space-between; align-items: center; gap: 6px; flex-wrap: wrap; }
 .invoice-cost-fields input { text-align: right; }
 .invoice-total-row { display: flex; justify-content: space-between; gap: 14px; padding: 8px 0; border-top: 1px solid #eef0f3; color: #626d79; font-size: 11.5px; }
 .invoice-grand-row { margin-top: 3px; padding: 11px 0; color: #303741; font-size: 14px; }
@@ -811,10 +813,15 @@ html:has(.invoice-editor-screen), body:has(.invoice-editor-screen) { overflow: h
 .party-detail-heading small, .party-profile-grid small { display: block; margin-bottom: 4px; color: #8490a0; font-size: 9.5px; font-weight: 700; letter-spacing: .55px; }
 .party-detail-heading h2 { margin: 0; font-size: 18px; }
 .party-detail-heading > div:first-child > span { display: block; margin-top: 3px; color: #7e8998; font-size: 11px; }
-.party-detail-actions { display: flex; align-items: center; gap: 12px; }
-.party-balance-chip { min-width: 130px; padding: 8px 11px; border: 1px solid #e6e8f1; border-radius: 7px; background: #fafaff; text-align: right; }
-.party-balance-chip small { margin: 0; color: #727d8f; font-size: 9px; }
-.party-balance-chip strong { color: #30384a; font-size: 14px; }
+.party-detail-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.party-balance-chip {
+  min-height: 36px; display: inline-flex; align-items: center; gap: 7px;
+  padding: 6px 12px; border: 1px solid #c7d2fe; border-radius: 7px;
+  background: #eef2ff; color: #312e81; font-size: 12.5px; white-space: nowrap;
+}
+.party-balance-chip.is-payable { border-color: #fecaca; background: #fef2f2; color: #991b1b; }
+.party-balance-chip span { font-size: 10.5px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; opacity: .82; }
+.party-balance-chip strong { color: inherit; font-size: 13px; font-weight: 700; }
 .party-detail-tabs { display: flex; gap: 18px; overflow-x: auto; margin-bottom: 15px; border-bottom: 1px solid #e6e9ed; }
 .party-detail-tabs button { flex-shrink: 0; padding: 10px 2px; border: 0; border-bottom: 2px solid transparent; background: transparent; color: #6f7b8a; font-size: 12px; font-weight: 600; cursor: pointer; }
 .party-detail-tabs button.active { border-color: #5148c8; color: #4037b7; }

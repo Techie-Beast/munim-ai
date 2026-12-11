@@ -207,6 +207,9 @@ def create_bill_in_tx(conn: sqlite3.Connection, body: dict) -> tuple[int, str, s
     cname = (body.get("customer_name") or "").strip()
     if not cname:
         raise ValueError("Customer name is required")
+    gstin = (body.get("customer_gstin") or "").strip().upper()
+    if bill_type == "B2B" and not gstin:
+        raise ValueError("Customer GSTIN is required when marking a bill as B2B")
 
     b_state = (conn.execute("SELECT value FROM settings WHERE key='business_state'").fetchone() or {"value": "Haryana"})["value"]
     c_state = body.get("customer_state") or b_state
@@ -924,6 +927,10 @@ def handle_put(handler, conn: sqlite3.Connection, user: dict, path: str, body: d
             handler.send_json({"error": "Customer name is required"}, 400)
             return True
         bill_type = resolve_bill_type({"bill_type": body.get("bill_type"), "customer_gstin": body.get("customer_gstin")})
+        gstin = (body.get("customer_gstin") or "").strip().upper()
+        if bill_type == "B2B" and not gstin:
+            handler.send_json({"error": "Customer GSTIN is required when marking a bill as B2B"}, 400)
+            return True
         try:
             conn.execute("BEGIN IMMEDIATE")
             old_items = conn.execute("SELECT product_id, qty FROM bill_items WHERE bill_id = ?", (bid,)).fetchall()
@@ -1009,6 +1016,13 @@ def handle_put(handler, conn: sqlite3.Connection, user: dict, path: str, body: d
                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 [(bid, it["product_id"], it["sku"], it["item_name"], it["hsn_code"], it["unit"], it["qty"], it["unit_price"], it["discount_pct"], it["discount_amount"], it["gst_rate"], it["gst_amount"], it["line_total"]) for it in totals["parsed_items"]],
             )
+            old_received = round(float(bill["amount_received"] or 0), 2)
+            if received > old_received + 0.01:
+                _record_payment_in_for_bill(
+                    conn, bid, bill["bill_number"], bill_date, body.get("customer_id"), cname,
+                    body.get("customer_phone") or "", round(received - old_received, 2), 0.0, pay_mode,
+                    f"Payment updated on invoice {bill['bill_number']}",
+                )
             conn.execute("COMMIT")
             handler.send_json({"ok": True, "id": bid, "bill_number": bill["bill_number"]})
         except ValueError as error:

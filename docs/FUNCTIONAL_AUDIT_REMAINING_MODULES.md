@@ -91,8 +91,34 @@ Audited interactively (read-only) against `https://mybillbook.in` on `2026-12-11
 - **`Print Settings` (`/app/settings/thermal-print`):**
   - `Thermal Settings`: `Compact`/`Advanced`/`Simple`/`Classic`, `2 inch`/`3 inch` paper size, Logo, balance/description/time toggles, custom fields, Fixed Columns (5) + Batch/Exp/Mfg.
   - `Barcode Print`: `A4`/`Label` (`50 x 25mm`), up to 6 configurable columns (`Business Name`, `Item Code`, `Item Name`, `MRP`, `Selling Price`) with font-size `-/+` and Bold `B` toggles.
-- **`Manage Users`, `Reminders`, `CA Reports Sharing`, `Staff Management`, `SMS Marketing`:**
-  - `Manage Users`: Tabs `Number of Users` & `Activities Performed`, `Add Your CA` modal, `Add New User` plan gate when limit reached, Activity log table (`Time`, `Activity`, `Transaction Details`, `Performed By`).
+- **`Reminders`, `CA Reports Sharing`, `Staff Management`, `SMS Marketing`:**
+  - `Manage Users`: Tabs `Number of Users` & `Activities Performed` (with Date Range & User/Activity filters), `Add Your CA` modal, `Add New User` plan gate when limit reached, Activity log table (`Time`, `Activity`, `Transaction Details`, `Performed By`).
   - `Reminders`: Party SMS/WhatsApp + Owner alerts (`Sales Invoice`/`Purchase Invoice` 3 days before & on due date, `Low Stock`, `Daily Summary`).
   - `CA Reports Sharing`: Monthly auto-share toggle (`GSTR-1`, `GSTR-2`) + CA contact + next 1st-of-month schedule banner.
   - `Staff Attendance` & `SMS Marketing`: Feature landing pages + `Buy Plan` / `Upgrade` prompt UI patterns.
+
+---
+
+## 7. Mandatory Parity Audit & Filter Gate (Before & After Phase 3C)
+
+To prevent filter, header-layout, validation, or data-sync omissions across upcoming modules, every Phase 3A/3B/3C screen must pass all 6 checks below before sign-off:
+
+1. **Topbar vs Toolbar Placement (No Duplicate CTAs):**
+   - `.topbar` contains **only** utility actions (`Reports`, `⚙ Settings`, `⌨ Shortcuts`, or cross-navigation links like `SharedLedger`, `Purchase Invoices`). Never place `+ Create ...` / `+ Record ...` inside `.topbar` when `.invoice-toolbar` / `.party-register-tools` holds it.
+2. **Complete Filter Verification Against Reference Specs:**
+   - **All Register Tables** (`Sales Invoices`, `Quotation`, `Payment In`, `Sales Return`, `Credit Note`, `Delivery Challan`, `Proforma Invoice`, `Purchase Invoices`, `Payment Out`, `Purchase Return`, `Debit Note`, `Purchase Orders`, `Expenses`, `Parties`, `Inventory`) must expose the 15-preset Date Range filter (plus Custom range), Search input, Status/Category/Type selectors, and `Showing X of Y` badge.
+   - **Nested Workspace Tabs** (`Party Details -> Transactions / Ledger / Item Wise Report`, `SharedLedger`, `Item Details -> Stock Details / Party Wise Report`) must implement every audited sub-tab filter (`Date Range`, `Transaction Type`, `Status`, `Search`, `Role`) and `Total` summary rows.
+   - **Phase 3C Filter Checklist (pre-verified against Sections 1–6 above):**
+     - `Cash & Bank`: Left account switcher (`Cash in hand`, `Unlinked Transactions`, individual Bank Accounts) + `14-preset Date Range` + Custom range + Paid/Received totals row.
+     - `Automated Bills`: Search + Date Range + Active/Paused status filter.
+     - `Reports`: Top `Find Report (Ctrl + F)` + 6 `Filter By` pills (`party`, `category`, `payment collection`, `item`, `invoice details`, `summary`) + per-report filters (`GSTR-1` Date/Invoice vs GST Portal View/CN-DN tabs; `GSTR-2` Date/Purchase vs Return tabs; `Daybook` Date Range + Transaction Type; `Sales Summary` Staff/Date/Type/Status; `Stock Summary` Date + Search; `Party Wise Outstanding` Category + Date + All/To Collect/To Pay tabs; `Party Statement` Party + Date).
+     - `POS Billing`: Barcode/Item Search `[F1]` + Category filter + Hold/Multi-Screen tabs `[CTRL+1..]` + POS Settings toggles (`CTRL+S`).
+     - `Settings` (`Invoice Settings`, `Print Settings`, `Manage Users`): Theme/Paper/Column toggles + `Activities Performed` Date/Actor filters.
+3. **Composer Interaction & Validation Parity:**
+   - Single searchable Customer/Supplier combobox (never duplicated above a separate name input), full-screen scroll preservation on inline toggles (`Before/After Tax`, `Auto Round Off`, `Repeat`, `Split Payment`), aligned right-column summary fields, real Tax Invoice Preview Mode (matching `renderPrintableBillHTML`), and B2B mandatory GSTIN validation (UI + backend).
+4. **Cross-Module Sync & Migration Backfill:**
+   - Any payment/return/conversion mutation updates linked invoices, `Payment In`/`Out`, Ledger, and Dashboard immediately, and includes idempotent startup backfill for historical DB rows.
+5. **Client Portal & Net Balance Parity:**
+   - Client portal toggles support both `customers`-linked and client-only (`users`) accounts consistently across List + Detail views; `Receivable`/`Payable` chips incorporate opening balances cleanly at button height.
+6. **ES Module & Live Browser Smoke Gate:**
+   - Run `node --input-type=module --check` on every `.js` file, run `python3 -m unittest discover -s tests -v`, and re-audit live in headless browser against a copy of `data/vanyabill.db` with `0` console errors across `Desktop`, `Tablet`, and `Mobile`.

@@ -1,11 +1,11 @@
 /* Purchase invoices (stock-in + input GST) and Payment Out register */
-import { api, closeModal, esc, fmtINR, isAiScanEnabled, openModal, state, toast, triggerLoadAll, triggerRender } from "../state.js";
+import { api, closeModal, dateMatchesPeriod, esc, fmtINR, hasPerm, isAiScanEnabled, openModal, renderPeriodSelectHTML, resetDraftObject, state, toast, triggerLoadAll, triggerRender } from "../state.js";
 import { formatBillDate } from "../print.js";
 import { matchCatalogProduct, matchPartyByNameOrGstin, runBillScan } from "../scan.js";
 import { isNetworkError, queueOfflineMutation } from "../sync.js";
 
-let draftPurchaseItems = [];
-let draftPurchaseForm = {};
+export const draftPurchaseItems = [];
+export const draftPurchaseForm = {};
 let editingPurchaseId = null;
 let pendingPurchaseFile = null;
 
@@ -22,12 +22,14 @@ function addDaysIso(dateStr, days) {
 
 export function renderPurchases() {
   const query = (state.purchaseSearch || "").trim().toLowerCase();
+  const pPeriod = state.purchasePeriod || "ALL";
   const base = state.purchases || [];
   const filtered = base.filter((p) => {
+    const dtOk = dateMatchesPeriod(p.purchase_date, pPeriod);
     const statusOk = state.purchaseFilter === "ALL" ||
       (state.purchaseFilter === "UNPAID" ? p.payment_status !== "PAID" : p.payment_status === state.purchaseFilter);
     const txt = [p.purchase_number, p.supplier_invoice_no, p.supplier_name, p.supplier_gstin].join(" ").toLowerCase();
-    return statusOk && (!query || txt.includes(query));
+    return dtOk && statusOk && (!query || txt.includes(query));
   });
 
   const totalAmt = base.reduce((s, p) => s + Number(p.grand_total || 0), 0);
@@ -58,9 +60,11 @@ export function renderPurchases() {
   return `
     <div class="topbar">
       <h2>Purchase Invoices (${base.length})</h2>
-      <div style="display:flex;gap:8px;flex-wrap:wrap;">
-        <button class="btn btn-outline" onclick="switchTab('payments_out')">Payment Out</button>
-        <button class="btn btn-primary" onclick="openCreatePurchaseModal()">+ Create Purchase Invoice</button>
+      <div class="invoice-top-actions">
+        <button class="btn btn-sm btn-outline" onclick="switchTab('payments_out')">Payment Out</button>
+        ${hasPerm("reports") ? `<button class="btn btn-sm btn-outline" onclick="switchTab('reports')">Reports</button>` : ""}
+        ${hasPerm("settings") ? `<button class="btn btn-sm btn-outline" onclick="switchTab('settings')">⚙ Settings</button>` : ""}
+        <button class="btn btn-sm btn-outline invoice-shortcut-button" title="Keyboard shortcuts" aria-label="Keyboard shortcuts" onclick="openKeyboardShortcutPanel()">⌨</button>
       </div>
     </div>
     <div class="invoice-stats-grid three-col">
@@ -70,9 +74,10 @@ export function renderPurchases() {
     </div>
     <div class="invoice-toolbar">
       <label class="invoice-search"><span aria-hidden="true">⌕</span><input type="search" placeholder="Search purchase #, supplier, bill #" value="${esc(state.purchaseSearch)}" oninput="state.purchaseSearch=this.value;renderApp()" /></label>
+      ${renderPeriodSelectHTML(pPeriod, "state.purchasePeriod=this.value;renderApp()", "Purchase date range")}
       <div class="invoice-toolbar-spacer"></div>
       <span class="list-count-pill">Showing ${filtered.length} of ${base.length}</span>
-      <button class="btn btn-primary" onclick="openCreatePurchaseModal()">+ New Purchase Invoice</button>
+      <button class="btn btn-primary" onclick="openCreatePurchaseModal()">+ Create Purchase Invoice</button>
     </div>
     <div class="card invoice-table-card">
       <div class="table-wrap">
@@ -87,9 +92,9 @@ export function renderPurchases() {
 export function openCreatePurchaseModal() {
   editingPurchaseId = null;
   pendingPurchaseFile = null;
-  draftPurchaseItems = [];
+  draftPurchaseItems.length = 0;
   const today = new Date().toISOString().slice(0, 10);
-  draftPurchaseForm = {
+  resetDraftObject(draftPurchaseForm, {
     supplier_id: "",
     supplier_name: "",
     supplier_phone: "",
@@ -113,7 +118,7 @@ export function openCreatePurchaseModal() {
     payment_mode: "Bank Transfer",
     notes: "",
     mark_fully_paid: false,
-  };
+  });
   renderPurchaseEditor();
 }
 
@@ -123,7 +128,7 @@ export function openEditPurchaseModal(id) {
   editingPurchaseId = Number(id);
   pendingPurchaseFile = null;
   const ro = Number(p.round_off || 0);
-  draftPurchaseForm = {
+  resetDraftObject(draftPurchaseForm, {
     supplier_id: p.supplier_id ? String(p.supplier_id) : "",
     supplier_name: p.supplier_name || "",
     supplier_phone: p.supplier_phone || "",
@@ -147,8 +152,9 @@ export function openEditPurchaseModal(id) {
     payment_mode: p.payment_mode || "Bank Transfer",
     notes: p.notes || "",
     mark_fully_paid: p.payment_status === "PAID",
-  };
-  draftPurchaseItems = (p.items || []).map((it) => ({
+  });
+  draftPurchaseItems.length = 0;
+  draftPurchaseItems.push(...(p.items || []).map((it) => ({
     product_id: it.product_id || "",
     sku: it.sku || "",
     item_name: it.item_name || "",
@@ -161,7 +167,7 @@ export function openEditPurchaseModal(id) {
     batch_no: it.batch_no || "",
     expiry_date: it.expiry_date || "",
     mfg_date: it.mfg_date || "",
-  }));
+  })));
   renderPurchaseEditor();
 }
 
@@ -487,10 +493,25 @@ export async function submitPurchase(e) {
   }
 }
 
-let payOutDraft = { supplier_id: "", supplier_name: "", payment_date: "", payment_mode: "Bank Transfer", reference_no: "", notes: "", amount: 0, rows: [] };
+export const payOutDraft = { supplier_id: "", supplier_name: "", payment_date: "", payment_mode: "Bank Transfer", reference_no: "", notes: "", amount: 0, rows: [] };
 
 export function renderPaymentsOut() {
   const rows = (state.paymentsOut || []).map((po) => `<tr>
+    <td>${esc(formatBillDate(po.payment_date))}</td>
+    <td><strong>${esc(po.payment_number)}</strong></td>
+    <td>${esc(po.supplier_name)}</td>
+    <td>${esc(po.allocations?.length ? po.allocations.map((a) => a.purchase_number).join(", ") : (po.purchase_number || "On account"))}</td>
+    <td>${esc(po.payment_mode)}${po.reference_no ? ` · <small class="muted">${esc(po.reference_no)}</small>` : ""}</td>
+    <td class="num"><strong>${fmtINR(po.amount)}</strong>${po.discount_amount > 0 ? `<br><small class="muted">Disc ${fmtINR(po.discount_amount)}</small>` : ""}</td>
+    <td><button class="btn btn-sm btn-danger" onclick="deletePaymentOut(${po.id})">Delete</button></td>
+  </tr>`).join("");
+  const q = (state.payOutSearch || "").trim().toLowerCase();
+  const poPeriod = state.payOutPeriod || "ALL";
+  const list = (state.paymentsOut || []).filter((po) =>
+    dateMatchesPeriod(po.payment_date, poPeriod) &&
+    (!q || [po.payment_number, po.supplier_name, po.purchase_number, po.payment_mode].join(" ").toLowerCase().includes(q))
+  );
+  const filteredRows = list.map((po) => `<tr>
     <td>${esc(formatBillDate(po.payment_date))}</td>
     <td><strong>${esc(po.payment_number)}</strong></td>
     <td>${esc(po.supplier_name)}</td>
@@ -503,20 +524,29 @@ export function renderPaymentsOut() {
   return `
     <div class="topbar">
       <h2>Payment Out (${(state.paymentsOut || []).length} Supplier Payments)</h2>
-      <div style="display:flex;gap:8px;">
-        <button class="btn btn-outline" onclick="switchTab('purchases')">Purchase Invoices</button>
-        <button class="btn btn-primary" onclick="openRecordPaymentOutModal()">+ Record Payment Out</button>
+      <div class="invoice-top-actions">
+        <button class="btn btn-sm btn-outline" onclick="switchTab('purchases')">Purchase Invoices</button>
+        ${hasPerm("reports") ? `<button class="btn btn-sm btn-outline" onclick="switchTab('reports')">Reports</button>` : ""}
+        ${hasPerm("settings") ? `<button class="btn btn-sm btn-outline" onclick="switchTab('settings')">⚙ Settings</button>` : ""}
+        <button class="btn btn-sm btn-outline invoice-shortcut-button" title="Keyboard shortcuts" aria-label="Keyboard shortcuts" onclick="openKeyboardShortcutPanel()">⌨</button>
       </div>
     </div>
     <div class="kpi-grid" style="grid-template-columns:repeat(2,minmax(0,1fr));">
       <div class="kpi-card"><div class="label">Total Payments Recorded</div><div class="value">${(state.paymentsOut || []).length}</div></div>
       <div class="kpi-card"><div class="label">Total Paid Out</div><div class="value">${fmtINR(totalOut)}</div></div>
     </div>
-    <div class="card">
+    <div class="invoice-toolbar">
+      <label class="invoice-search"><span aria-hidden="true">⌕</span><input type="search" placeholder="Search payment #, supplier, purchase #" value="${esc(state.payOutSearch || "")}" oninput="state.payOutSearch=this.value;renderApp()" /></label>
+      ${renderPeriodSelectHTML(poPeriod, "state.payOutPeriod=this.value;renderApp()", "Payment Out date range")}
+      <div class="invoice-toolbar-spacer"></div>
+      <span class="list-count-pill">Showing ${list.length} of ${(state.paymentsOut || []).length}</span>
+      <button class="btn btn-primary" onclick="openRecordPaymentOutModal()">+ Record Payment Out</button>
+    </div>
+    <div class="card invoice-table-card">
       <div class="table-wrap">
         <table>
           <thead><tr><th>Date</th><th>Payment #</th><th>Supplier</th><th>Settled Purchases</th><th>Mode</th><th class="num">Amount</th><th></th></tr></thead>
-          <tbody>${rows || `<tr><td colspan="7" class="invoice-empty">No supplier payments recorded yet.</td></tr>`}</tbody>
+          <tbody>${filteredRows || `<tr><td colspan="7" class="invoice-empty">No supplier payments recorded yet.</td></tr>`}</tbody>
         </table>
       </div>
     </div>`;
@@ -551,7 +581,7 @@ export function openRecordPaymentOutModal(purchaseId = null) {
       preAmt = match.pending;
     }
   }
-  payOutDraft = {
+  resetDraftObject(payOutDraft, {
     supplier_id: linked?.supplier_id ? String(linked.supplier_id) : "",
     supplier_name: linked?.supplier_name || "",
     payment_date: today,
@@ -560,7 +590,7 @@ export function openRecordPaymentOutModal(purchaseId = null) {
     notes: "",
     amount: preAmt,
     rows,
-  };
+  });
   renderPaymentOutModal();
 }
 
@@ -709,5 +739,3 @@ export async function deletePaymentOut(id) {
     toast(err.message, true);
   }
 }
-
-export { draftPurchaseForm, draftPurchaseItems };

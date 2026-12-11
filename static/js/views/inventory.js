@@ -1,5 +1,5 @@
 /* Inventory, Product/Service Composer, Stock Adjust Calculation, Item Detail Workspace, and Client Order Queue */
-import { api, closeModal, esc, fmtINR, openModal, state, toast, triggerLoadAll, triggerRender } from "../state.js";
+import { api, closeModal, dateMatchesPeriod, esc, fmtINR, hasPerm, openModal, renderPeriodSelectHTML, state, toast, triggerLoadAll, triggerRender } from "../state.js";
 import { formatBillDate } from "../print.js";
 import { draftBillItems, renderCreateBillModal } from "./sales.js";
 
@@ -34,7 +34,9 @@ export function renderInventory() {
 
   const q = (state.inventorySearch || "").trim().toLocaleLowerCase();
   const catFilter = state.inventoryCategory || "ALL";
-  const lowOnly = Boolean(state.inventoryLowStockOnly);
+  const typeFilter = state.invTypeFilter || "ALL";
+  const lowOnly = Boolean(state.inventoryLowStockOnly) || state.invFilterMode === "LOW";
+  const expOnly = state.invFilterMode === "EXPIRING";
   const categories = [...new Set(products.map((p) => p.category).filter(Boolean))].sort();
 
   const stockValue = products.reduce((sum, p) => {
@@ -46,9 +48,11 @@ export function renderInventory() {
 
   const filtered = products.filter((p) => {
     const catOk = catFilter === "ALL" || p.category === catFilter;
+    const typeOk = typeFilter === "ALL" || (p.item_type || "PRODUCT") === typeFilter;
     const lowOk = !lowOnly || (p.item_type !== "SERVICE" && Number(p.available_qty || 0) <= Number(p.low_stock_threshold || 10));
+    const expOk = !expOnly || isExpiringSoon(p);
     const txt = [p.sku, p.name, p.hsn_code, p.category, p.batch_no].join(" ").toLocaleLowerCase();
-    return catOk && lowOk && (!q || txt.includes(q));
+    return catOk && typeOk && lowOk && expOk && (!q || txt.includes(q));
   });
 
   const rows = filtered
@@ -83,15 +87,16 @@ export function renderInventory() {
   return `
     <div class="topbar">
       <h2>Inventory (${products.length} Items)</h2>
-      <div style="display:flex;gap:8px;flex-wrap:wrap;">
-        <button class="btn btn-outline" onclick="switchTab('mfg_costs')">Reports / Rates</button>
-        <button class="btn btn-primary" onclick="openAddSkuModal(false)">+ Create Item</button>
+      <div class="invoice-top-actions">
+        <button class="btn btn-sm btn-outline" onclick="switchTab('mfg_costs')">Reports / Rates</button>
+        ${hasPerm("settings") ? `<button class="btn btn-sm btn-outline" onclick="switchTab('settings')">⚙ Settings</button>` : ""}
+        <button class="btn btn-sm btn-outline invoice-shortcut-button" title="Keyboard shortcuts" aria-label="Keyboard shortcuts" onclick="openKeyboardShortcutPanel()">⌨</button>
       </div>
     </div>
     <div class="invoice-stats-grid three-col">
-      <div class="invoice-stat stat-total"><span>Total Stock Value</span><strong>${fmtINR(stockValue)}</strong></div>
-      <button class="invoice-stat ${lowOnly ? "selected stat-unpaid" : ""}" onclick="state.inventoryLowStockOnly=!state.inventoryLowStockOnly;renderApp()"><span>Low Stock Alerts</span><strong>${lowStockCount}</strong></button>
-      <div class="invoice-stat stat-paid"><span>Expiring (30 Days)</span><strong>${expiringCount}</strong></div>
+      <button class="invoice-stat stat-total ${!lowOnly && !expOnly ? "selected" : ""}" onclick="state.inventoryLowStockOnly=false;state.invFilterMode='ALL';renderApp()"><span>Total Stock Value</span><strong>${fmtINR(stockValue)}</strong></button>
+      <button class="invoice-stat ${lowOnly ? "selected stat-unpaid" : ""}" onclick="state.inventoryLowStockOnly=!state.inventoryLowStockOnly;state.invFilterMode=state.inventoryLowStockOnly?'LOW':'ALL';renderApp()"><span>Low Stock Alerts</span><strong>${lowStockCount}</strong></button>
+      <button class="invoice-stat ${expOnly ? "selected stat-paid" : ""}" onclick="state.inventoryLowStockOnly=false;state.invFilterMode=state.invFilterMode==='EXPIRING'?'ALL':'EXPIRING';renderApp()"><span>Expiring (30 Days)</span><strong>${expiringCount}</strong></button>
     </div>
     <div class="invoice-toolbar">
       <label class="invoice-search"><span aria-hidden="true">⌕</span><input type="search" placeholder="Search item name, SKU, HSN or batch" value="${esc(state.inventorySearch)}" oninput="state.inventorySearch=this.value;renderApp()" /></label>
@@ -99,11 +104,17 @@ export function renderInventory() {
         <option value="ALL">All Categories</option>
         ${categories.map((c) => `<option value="${esc(c)}" ${catFilter === c ? "selected" : ""}>${esc(c)}</option>`).join("")}
       </select>
+      <select class="invoice-filter" onchange="state.invTypeFilter=this.value;renderApp()">
+        <option value="ALL">All Item Types</option>
+        <option value="PRODUCT" ${typeFilter === "PRODUCT" ? "selected" : ""}>Products</option>
+        <option value="SERVICE" ${typeFilter === "SERVICE" ? "selected" : ""}>Services</option>
+      </select>
       <label style="display:inline-flex;align-items:center;gap:5px;font-size:12.5px;cursor:pointer;">
-        <input type="checkbox" ${lowOnly ? "checked" : ""} onchange="state.inventoryLowStockOnly=this.checked;renderApp()" /> Low Stock Only
+        <input type="checkbox" ${lowOnly ? "checked" : ""} onchange="state.inventoryLowStockOnly=this.checked;state.invFilterMode=this.checked?'LOW':'ALL';renderApp()" /> Low Stock Only
       </label>
       <div class="invoice-toolbar-spacer"></div>
       <span class="list-count-pill">Showing ${filtered.length} of ${products.length}</span>
+      <button class="btn btn-primary" onclick="openAddSkuModal(false)">+ Create Item</button>
     </div>
     <div class="card">
       <div class="table-wrap">
@@ -132,32 +143,79 @@ function renderItemDetailWorkspace(products, item) {
       <strong>${p.item_type === "SERVICE" ? "Service" : `${p.stock_qty} ${esc(p.unit)}`}</strong>
     </button>`).join("");
 
-  const itemLedger = (state.ledger || []).filter((l) => Number(l.product_id) === Number(item.id));
+  const itemLedgerAll = (state.ledger || []).filter((l) => Number(l.product_id) === Number(item.id));
+  const stPeriod = state.invStockPeriod || "ALL";
+  const stType = state.invStockType || "ALL";
+  const itemLedger = itemLedgerAll.filter((l) =>
+    dateMatchesPeriod(l.created_at, stPeriod, state.invStockCustomStart, state.invStockCustomEnd) &&
+    (stType === "ALL" || l.change_type === stType)
+  );
+  const stTypes = [...new Set(itemLedgerAll.map((l) => l.change_type).filter(Boolean))].sort();
+
+  const pPeriod = state.invPartyPeriod || "ALL";
+  const pSearch = (state.invPartySearch || "").trim().toLocaleLowerCase();
+  const pRole = state.invPartyRole || "ALL";
   const partyMap = new Map();
-  (state.bills || []).filter((b) => (b.status || "ACTIVE") !== "CANCELLED").forEach((b) => {
-    (b.items || []).filter((it) => Number(it.product_id) === Number(item.id) || (item.sku && it.sku === item.sku)).forEach((it) => {
+  const itemMatches = (it) => {
+    if (Number(it.product_id) === Number(item.id)) return true;
+    if (item.sku && it.sku && String(it.sku).trim() === String(item.sku).trim()) return true;
+    const itName = String(it.item_name || it.name || "").trim().toLocaleLowerCase();
+    const pName = String(item.name || "").trim().toLocaleLowerCase();
+    return Boolean(pName && itName && itName === pName);
+  };
+  (state.bills || []).filter((b) => (b.status || "ACTIVE") !== "CANCELLED" && dateMatchesPeriod(b.bill_date, pPeriod, state.invPartyCustomStart, state.invPartyCustomEnd)).forEach((b) => {
+    (b.items || []).filter(itemMatches).forEach((it) => {
       const k = b.customer_name || "Customer";
-      const cur = partyMap.get(k) || { name: k, sQty: 0, sAmt: 0, pQty: 0, pAmt: 0 };
+      const cur = partyMap.get(k) || { name: k, cid: b.customer_id, sQty: 0, sAmt: 0, pQty: 0, pAmt: 0 };
       cur.sQty += Number(it.qty || 0);
       cur.sAmt += Number(it.line_total || 0);
       partyMap.set(k, cur);
     });
   });
-  (state.purchases || []).forEach((p) => {
-    (p.items || []).filter((it) => Number(it.product_id) === Number(item.id) || (item.sku && it.sku === item.sku)).forEach((it) => {
+  (state.purchases || []).filter((p) => dateMatchesPeriod(p.purchase_date, pPeriod, state.invPartyCustomStart, state.invPartyCustomEnd)).forEach((p) => {
+    (p.items || []).filter(itemMatches).forEach((it) => {
       const k = p.supplier_name || "Supplier";
-      const cur = partyMap.get(k) || { name: k, sQty: 0, sAmt: 0, pQty: 0, pAmt: 0 };
+      const cur = partyMap.get(k) || { name: k, cid: p.supplier_id, sQty: 0, sAmt: 0, pQty: 0, pAmt: 0 };
       cur.pQty += Number(it.qty || 0);
       cur.pAmt += Number(it.line_total || 0);
       partyMap.set(k, cur);
     });
   });
+  const partyRows = [...partyMap.values()].filter((r) => {
+    const qOk = !pSearch || r.name.toLocaleLowerCase().includes(pSearch);
+    const rOk = pRole === "ALL" || (pRole === "CUSTOMERS" ? r.sQty > 0 : r.pQty > 0);
+    return qOk && rOk;
+  }).sort((a, b) => (b.sAmt + b.pAmt) - (a.sAmt + a.pAmt));
+  const totSQ = partyRows.reduce((s, r) => s + r.sQty, 0);
+  const totSA = partyRows.reduce((s, r) => s + r.sAmt, 0);
+  const totPQ = partyRows.reduce((s, r) => s + r.pQty, 0);
+  const totPA = partyRows.reduce((s, r) => s + r.pAmt, 0);
 
   let detailBody = "";
   if (state.inventoryDetailTab === "stock") {
-    detailBody = `<div class="table-wrap"><table><thead><tr><th>Date</th><th>Transaction Type</th><th class="num">Qty Δ</th><th>Reference</th><th class="num">Closing Stock</th></tr></thead><tbody>${itemLedger.map((l) => `<tr><td>${esc(l.created_at)}</td><td><span class="badge badge-b2b">${esc(l.change_type)}</span></td><td class="num">${l.qty_delta > 0 ? `+${l.qty_delta}` : l.qty_delta}</td><td>${esc(l.note || l.reference_id)}</td><td class="num">${l.balance_after}</td></tr>`).join("") || `<tr><td colspan="5" class="party-empty">No stock ledger history for this item.</td></tr>`}</tbody></table></div>`;
+    detailBody = `<div class="invoice-toolbar">
+      ${renderPeriodSelectHTML(stPeriod, "state.invStockPeriod=this.value;renderApp()", "Stock ledger date range")}
+      <select aria-label="Movement type" class="invoice-filter" onchange="state.invStockType=this.value;renderApp()">
+        <option value="ALL">All Movements</option>
+        ${stTypes.map((t) => `<option value="${esc(t)}" ${stType === t ? "selected" : ""}>${esc(t)}</option>`).join("")}
+      </select>
+      ${stPeriod === "CUSTOM" ? `<input class="invoice-filter" type="date" value="${esc(state.invStockCustomStart)}" onchange="state.invStockCustomStart=this.value;renderApp()" /><input class="invoice-filter" type="date" value="${esc(state.invStockCustomEnd)}" onchange="state.invStockCustomEnd=this.value;renderApp()" />` : ""}
+      <div class="invoice-toolbar-spacer"></div>
+      <span class="list-count-pill">Showing ${itemLedger.length} of ${itemLedgerAll.length}</span>
+    </div><div class="table-wrap"><table><thead><tr><th>Date</th><th>Transaction Type</th><th class="num">Qty Δ</th><th>Reference</th><th class="num">Closing Stock</th></tr></thead><tbody>${itemLedger.map((l) => `<tr><td>${esc(l.created_at)}</td><td><span class="badge badge-b2b">${esc(l.change_type)}</span></td><td class="num">${l.qty_delta > 0 ? `+${l.qty_delta}` : l.qty_delta}</td><td>${esc(l.note || l.reference_id)}</td><td class="num">${l.balance_after}</td></tr>`).join("") || `<tr><td colspan="5" class="party-empty">No stock ledger history matches these filters.</td></tr>`}</tbody></table></div>`;
   } else if (state.inventoryDetailTab === "party") {
-    detailBody = `<div class="table-wrap"><table><thead><tr><th>Party Name</th><th class="num">Sales Qty</th><th class="num">Sales Amt</th><th class="num">Purchase Qty</th><th class="num">Purchase Amt</th></tr></thead><tbody>${[...partyMap.values()].map((r) => `<tr><td><strong>${esc(r.name)}</strong></td><td class="num">${r.sQty}</td><td class="num">${fmtINR(r.sAmt)}</td><td class="num">${r.pQty}</td><td class="num">${fmtINR(r.pAmt)}</td></tr>`).join("") || `<tr><td colspan="5" class="party-empty">No party transactions recorded for this item yet.</td></tr>`}</tbody></table></div>`;
+    detailBody = `<div class="invoice-toolbar">
+      <label class="invoice-search"><span aria-hidden="true">⌕</span><input type="search" placeholder="Search party name" value="${esc(state.invPartySearch || "")}" oninput="state.invPartySearch=this.value;renderApp()" /></label>
+      ${renderPeriodSelectHTML(pPeriod, "state.invPartyPeriod=this.value;renderApp()", "Item party report date range")}
+      <select aria-label="Party role filter" class="invoice-filter" onchange="state.invPartyRole=this.value;renderApp()">
+        <option value="ALL">All Parties</option>
+        <option value="CUSTOMERS" ${pRole === "CUSTOMERS" ? "selected" : ""}>Buyers Only</option>
+        <option value="SUPPLIERS" ${pRole === "SUPPLIERS" ? "selected" : ""}>Suppliers Only</option>
+      </select>
+      ${pPeriod === "CUSTOM" ? `<input class="invoice-filter" type="date" value="${esc(state.invPartyCustomStart)}" onchange="state.invPartyCustomStart=this.value;renderApp()" /><input class="invoice-filter" type="date" value="${esc(state.invPartyCustomEnd)}" onchange="state.invPartyCustomEnd=this.value;renderApp()" />` : ""}
+      <div class="invoice-toolbar-spacer"></div>
+      <span class="list-count-pill">Showing ${partyRows.length} parties</span>
+    </div><div class="table-wrap"><table><thead><tr><th>Party Name</th><th class="num">Sales Qty</th><th class="num">Sales Amt</th><th class="num">Purchase Qty</th><th class="num">Purchase Amt</th></tr></thead><tbody>${partyRows.map((r) => `<tr><td><strong>${esc(r.name)}</strong></td><td class="num">${r.sQty}</td><td class="num">${fmtINR(r.sAmt)}</td><td class="num">${r.pQty}</td><td class="num">${fmtINR(r.pAmt)}</td></tr>`).join("") || `<tr><td colspan="5" class="party-empty">No party transactions match these filters.</td></tr>`}</tbody>${partyRows.length ? `<tfoot><tr><th>Total (${partyRows.length})</th><th class="num">${totSQ}</th><th class="num">${fmtINR(totSA)}</th><th class="num">${totPQ}</th><th class="num">${fmtINR(totPA)}</th></tr></tfoot>` : ""}</table></div>`;
   } else {
     detailBody = `<div class="party-profile-grid">
       <div><small>ITEM CODE / SKU</small><strong>${esc(item.sku)}</strong></div>

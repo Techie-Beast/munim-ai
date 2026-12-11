@@ -1,5 +1,5 @@
 /* Phase 3A Sales Suite: Payment In (FIFO multi-invoice settlement), Sales Return, Credit Note, Delivery Challan, and Proforma Invoice */
-import { api, closeModal, copyLink, esc, fmtINR, hasPerm, openModal, state, toast, triggerLoadAll, triggerRender } from "../state.js";
+import { api, closeModal, copyLink, dateMatchesPeriod, esc, fmtINR, hasPerm, openModal, renderPeriodSelectHTML, resetDraftObject, state, toast, triggerLoadAll, triggerRender } from "../state.js";
 import { billOutstandingAmount, formatBillDate } from "../print.js";
 
 const VOUCHER_CFG = {
@@ -46,12 +46,16 @@ const VOUCHER_CFG = {
 };
 
 /* ---------------- PAYMENT IN (MULTI-BILL FIFO SETTLEMENT) ---------------- */
-let payInDraft = { customer_id: "", customer_name: "", customer_phone: "", payment_date: "", amount_received: 0, discount_amount: 0, payment_mode: "Cash", reference_no: "", notes: "", rows: [] };
+export const payInDraft = { customer_id: "", customer_name: "", customer_phone: "", payment_date: "", amount_received: 0, discount_amount: 0, payment_mode: "Cash", reference_no: "", notes: "", rows: [] };
 
 export function renderPaymentsIn() {
   const list = state.paymentsIn || [];
   const q = (state.payInSearch || "").trim().toLowerCase();
-  const filtered = list.filter((p) => !q || [p.payment_number, p.customer_name, p.payment_mode, p.reference_no].join(" ").toLowerCase().includes(q));
+  const piPeriod = state.payInPeriod || "ALL";
+  const filtered = list.filter((p) =>
+    dateMatchesPeriod(p.payment_date, piPeriod) &&
+    (!q || [p.payment_number, p.customer_name, p.payment_mode, p.reference_no].join(" ").toLowerCase().includes(q))
+  );
   const totalAmt = list.reduce((s, p) => s + Number(p.amount_received || 0), 0);
   const canEdit = hasPerm("sales");
 
@@ -71,7 +75,11 @@ export function renderPaymentsIn() {
   return `
     <div class="topbar">
       <h2>Payment In (${list.length} Receipts)</h2>
-      ${canEdit ? `<button class="btn btn-primary" onclick="openCreatePaymentInModal()">+ Create Payment In</button>` : ""}
+      <div class="invoice-top-actions">
+        ${hasPerm("reports") ? `<button class="btn btn-sm btn-outline" onclick="switchTab('reports')">Reports</button>` : ""}
+        ${hasPerm("settings") ? `<button class="btn btn-sm btn-outline" onclick="switchTab('settings')">⚙ Settings</button>` : ""}
+        <button class="btn btn-sm btn-outline invoice-shortcut-button" title="Keyboard shortcuts" aria-label="Keyboard shortcuts" onclick="openKeyboardShortcutPanel()">⌨</button>
+      </div>
     </div>
     <div class="kpi-grid" style="grid-template-columns:repeat(2,minmax(0,1fr));">
       <div class="kpi-card"><div class="label">Total Receipts</div><div class="value">${list.length}</div></div>
@@ -79,6 +87,7 @@ export function renderPaymentsIn() {
     </div>
     <div class="invoice-toolbar">
       <label class="invoice-search"><span aria-hidden="true">⌕</span><input type="search" placeholder="Search receipt #, party, mode..." value="${esc(state.payInSearch)}" oninput="state.payInSearch=this.value;renderApp()" /></label>
+      ${renderPeriodSelectHTML(piPeriod, "state.payInPeriod=this.value;renderApp()", "Payment In date range")}
       <div class="invoice-toolbar-spacer"></div>
       <span class="list-count-pill">Showing ${filtered.length} of ${list.length}</span>
       ${canEdit ? `<button class="btn btn-primary" onclick="openCreatePaymentInModal()">+ Create Payment In</button>` : ""}
@@ -140,7 +149,7 @@ function loadPartyUnpaidRows(partyName) {
 export function openCreatePaymentInModal(preselectedName = "") {
   const today = new Date().toISOString().slice(0, 10);
   const cust = preselectedName ? state.customers.find((c) => (c.company_name || c.name).toLowerCase() === preselectedName.toLowerCase()) : null;
-  payInDraft = {
+  resetDraftObject(payInDraft, {
     customer_id: cust ? String(cust.id) : "",
     customer_name: cust ? (cust.company_name || cust.name) : preselectedName,
     customer_phone: cust?.phone || "",
@@ -151,7 +160,7 @@ export function openCreatePaymentInModal(preselectedName = "") {
     reference_no: "",
     notes: "",
     rows: preselectedName ? loadPartyUnpaidRows(cust ? (cust.company_name || cust.name) : preselectedName) : [],
-  };
+  });
   renderPaymentInModal();
 }
 
@@ -316,17 +325,19 @@ export async function deletePaymentIn(id) {
 }
 
 /* ---------------- SALES RETURN, CREDIT NOTE, DELIVERY CHALLAN & PROFORMA ---------------- */
-let vDraft = {};
+export const vDraft = {};
 let vItems = [];
 
 export function renderVoucherRegister(vtype) {
   const cfg = VOUCHER_CFG[vtype];
   const all = (state.salesVouchers || []).filter((v) => v.voucher_type === vtype);
   const q = (state.voucherSearch || "").trim().toLowerCase();
+  const vPeriod = state.voucherPeriod || "ALL";
   const filtered = all.filter((v) => {
+    const dtOk = dateMatchesPeriod(v.voucher_date, vPeriod);
     const statOk = state.voucherFilter === "ALL" || v.status === state.voucherFilter;
     const txt = [v.voucher_number, v.customer_name, v.linked_bill_number, v.status].join(" ").toLowerCase();
-    return statOk && (!q || txt.includes(q));
+    return dtOk && statOk && (!q || txt.includes(q));
   });
   const canEdit = hasPerm("sales");
 
@@ -353,10 +364,15 @@ export function renderVoucherRegister(vtype) {
   return `
     <div class="topbar">
       <h2>${esc(cfg.title)} (${all.length})</h2>
-      ${canEdit ? `<button class="btn btn-primary" onclick="openCreateVoucherModal('${vtype}')">+ Create ${esc(cfg.singular)}</button>` : ""}
+      <div class="invoice-top-actions">
+        ${hasPerm("reports") ? `<button class="btn btn-sm btn-outline" onclick="switchTab('reports')">Reports</button>` : ""}
+        ${hasPerm("settings") ? `<button class="btn btn-sm btn-outline" onclick="switchTab('settings')">⚙ Settings</button>` : ""}
+        <button class="btn btn-sm btn-outline invoice-shortcut-button" title="Keyboard shortcuts" aria-label="Keyboard shortcuts" onclick="openKeyboardShortcutPanel()">⌨</button>
+      </div>
     </div>
     <div class="invoice-toolbar">
       <label class="invoice-search"><span aria-hidden="true">⌕</span><input type="search" placeholder="Search ${esc(cfg.singular)} #, party..." value="${esc(state.voucherSearch)}" oninput="state.voucherSearch=this.value;renderApp()" /></label>
+      ${renderPeriodSelectHTML(vPeriod, "state.voucherPeriod=this.value;renderApp()", `${cfg.singular} date range`)}
       <select class="invoice-filter" onchange="state.voucherFilter=this.value;renderApp()">
         <option value="OPEN" ${state.voucherFilter === "OPEN" ? "selected" : ""}>Show Open</option>
         <option value="CONVERTED" ${state.voucherFilter === "CONVERTED" ? "selected" : ""}>Converted</option>
@@ -387,7 +403,7 @@ export function openCreateVoucherModal(vtype, opts = {}) {
   const cfg = VOUCHER_CFG[vtype];
   const today = new Date().toISOString().slice(0, 10);
   const lb = opts.linkedBill || null;
-  vDraft = {
+  resetDraftObject(vDraft, {
     id: null,
     voucher_type: vtype,
     voucher_date: today,
@@ -409,7 +425,7 @@ export function openCreateVoucherModal(vtype, opts = {}) {
     auto_round_off: false,
     round_off: 0,
     notes: lb ? `Against Invoice ${lb.bill_number}` : "",
-  };
+  });
   vItems = lb
     ? (lb.items || []).map((it) => ({
         product_id: it.product_id || null,
@@ -429,7 +445,7 @@ export function openCreateVoucherModal(vtype, opts = {}) {
 export function openEditVoucherModal(vtype, vid) {
   const v = (state.salesVouchers || []).find((x) => Number(x.id) === Number(vid));
   if (!v) return;
-  vDraft = {
+  resetDraftObject(vDraft, {
     id: v.id,
     voucher_type: vtype,
     voucher_date: v.voucher_date,
@@ -451,7 +467,7 @@ export function openEditVoucherModal(vtype, vid) {
     auto_round_off: false,
     round_off: Number(v.round_off || 0),
     notes: v.notes || "",
-  };
+  });
   vItems = (v.items || []).map((it) => ({ ...it }));
   renderVoucherComposerModal();
 }

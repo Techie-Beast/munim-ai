@@ -929,8 +929,50 @@ def init_db() -> None:
                        VALUES (?, 'ADD', ?, 0, ?, 0, 'INIT', 'SEED', 'Initial opening stock', ?)""",
                     (cur.lastrowid, qty, qty, now),
                 )
+        backfill_missing_payments_in(conn)
+        conn.commit()
     finally:
         conn.close()
+
+
+def backfill_missing_payments_in(conn: sqlite3.Connection) -> None:
+    """Create missing Payment In receipts for bills paid before payment sync was wired."""
+    rows = conn.execute(
+        """SELECT b.id, b.bill_number, b.customer_id, b.customer_name, b.customer_phone,
+                  b.bill_date, b.grand_total, b.amount_received, b.payment_mode, b.is_historical,
+                  s.amount AS imp_amount, s.remaining_amount AS imp_remaining, s.invoice_status AS imp_status,
+                  COALESCE((SELECT SUM(pa.amount_applied) FROM payment_in_allocations pa WHERE pa.bill_id = b.id), 0) AS alloc_paid
+           FROM bills b
+           LEFT JOIN imported_sales_summaries s ON s.id = b.source_summary_id
+           WHERE COALESCE(b.status, 'ACTIVE') != 'CANCELLED' AND b.amount_received > 0"""
+    ).fetchall()
+    for r in rows:
+        amt_rec = round(float(r["amount_received"] or 0), 2)
+        alloc_paid = round(float(r["alloc_paid"] or 0), 2)
+        if r["is_historical"] and r["imp_status"] is not None:
+            st_low = (r["imp_status"] or "").strip().lower()
+            imported_paid = float(r["grand_total"] or 0) if st_low == "paid" else max(0.0, round(float(r["imp_amount"] or 0) - float(r["imp_remaining"] or 0), 2))
+        else:
+            imported_paid = 0.0
+        missing = round(amt_rec - imported_paid - alloc_paid, 2)
+        if missing <= 0.05:
+            continue
+        pay_num = next_serial(conn, "payin_seq", "PAYIN")
+        now = now_iso()
+        mode = (r["payment_mode"] or "Cash").strip() or "Cash"
+        pdate = r["bill_date"] or today_str()
+        cur = conn.execute(
+            """INSERT INTO payments_in(
+                   payment_number, customer_id, customer_name, customer_phone, payment_date,
+                   amount_received, discount_amount, total_settled, payment_mode, reference_no, notes, created_at
+               ) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?)""",
+            (pay_num, r["customer_id"], r["customer_name"], r["customer_phone"] or "", pdate, missing, missing, mode, r["bill_number"], f"Synced payment for {r['bill_number']}", now),
+        )
+        conn.execute(
+            """INSERT INTO payment_in_allocations(payment_in_id, bill_id, bill_number, amount_applied, discount_applied, created_at)
+               VALUES (?, ?, ?, ?, 0, ?)""",
+            (cur.lastrowid, r["id"], r["bill_number"], missing, now),
+        )
 
 
 def next_serial(conn: sqlite3.Connection, seq_key: str, prefix: str) -> str:

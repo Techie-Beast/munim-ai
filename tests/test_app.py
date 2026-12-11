@@ -548,6 +548,51 @@ class TestVanyaBill(unittest.TestCase):
         self.assertIn("purchases", dash2["daily_sales_series"][0])
         self.assertIn("expenses", dash2["weekly_sales_series"][0])
 
+        # 7. Mandatory GSTIN for B2B bills (create + edit), edit invoice payment sync, & client-only portal toggle
+        b2b_bad_code, b2b_bad = self.req("POST", "/api/bills", {
+            "bill_type": "B2B",
+            "customer_name": "Missing GSTIN Buyer",
+            "customer_gstin": "",
+            "items": [{"product_id": prod["id"], "qty": 1, "unit_price": 220.0, "gst_rate": 18.0}],
+        }, token=tok)
+        self.assertEqual(b2b_bad_code, 400)
+
+        _, b_edit = self.req("POST", "/api/bills", {
+            "bill_type": "B2C",
+            "customer_name": "Edit Sync Buyer",
+            "amount_received": 0,
+            "items": [{"product_id": prod["id"], "qty": 1, "unit_price": 220.0, "gst_rate": 18.0}],
+        }, token=tok)
+        edit_b2b_bad, _ = self.req("PUT", f"/api/bills/{b_edit['id']}", {
+            "bill_type": "B2B",
+            "customer_name": "Edit Sync Buyer",
+            "customer_gstin": "",
+            "amount_received": 100.0,
+            "items": [{"product_id": prod["id"], "qty": 1, "unit_price": 220.0, "gst_rate": 18.0}],
+        }, token=tok)
+        self.assertEqual(edit_b2b_bad, 400)
+        edit_ok, _ = self.req("PUT", f"/api/bills/{b_edit['id']}", {
+            "bill_type": "B2C",
+            "customer_name": "Edit Sync Buyer",
+            "amount_received": 150.0,
+            "payment_mode": "Cash",
+            "items": [{"product_id": prod["id"], "qty": 1, "unit_price": 220.0, "gst_rate": 18.0}],
+        }, token=tok)
+        self.assertEqual(edit_ok, 200)
+        _, pi_after_edit = self.req("GET", "/api/payments-in", token=tok)
+        self.assertTrue(any(p.get("reference_no") == b_edit["bill_number"] and abs(p["amount_received"] - 150.0) < 0.01 for p in pi_after_edit["payments_in"]))
+
+        _, clients_res = self.req("GET", "/api/clients", token=tok)
+        apex = [c for c in clients_res["clients"] if c["username"] == "client1"][0]
+        off_code, _ = self.req("POST", f"/api/clients/{apex['id']}/portal-toggle", {"enabled": False}, token=tok)
+        self.assertEqual(off_code, 200)
+        denied_code, _ = self.req("POST", "/api/auth/login", {"username": "client1", "password": "client123"})
+        self.assertEqual(denied_code, 401)
+        on_code, _ = self.req("POST", f"/api/clients/{apex['id']}/portal-toggle", {"enabled": True}, token=tok)
+        self.assertEqual(on_code, 200)
+        allowed_code, _ = self.req("POST", "/api/auth/login", {"username": "client1", "password": "client123"})
+        self.assertEqual(allowed_code, 200)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -31,47 +31,11 @@ def _find_client_user_for_customer(conn: sqlite3.Connection, cust: sqlite3.Row |
 def _phone_in_use(conn: sqlite3.Connection, norm_phone: str, exclude_user_id: int | None = None) -> bool:
     if len(norm_phone) < 7:
         return False
-
-
-def handle_delete(handler, conn: sqlite3.Connection, user: dict, path: str) -> bool:
-    if path.startswith("/api/customers/") and len(path.strip("/").split("/")) == 3:
-        if not authorize(handler, user, "parties"):
-            return True
-        cid = int(path.split("/")[3])
-        has_links = conn.execute(
-            "SELECT 1 FROM bills WHERE customer_id = ? UNION ALL SELECT 1 FROM purchase_invoices WHERE supplier_id = ? LIMIT 1",
-            (cid, cid),
-        ).fetchone()
-        if has_links:
-            handler.send_json({"error": "Cannot delete a party that has existing sales or purchase invoices."}, 400)
-            return True
-        conn.execute("DELETE FROM customers WHERE id = ?", (cid,))
-        handler.send_json({"ok": True})
-        return True
-    return False
     for row in conn.execute("SELECT id, phone FROM users WHERE phone != ''").fetchall():
         if exclude_user_id and row["id"] == exclude_user_id:
             continue
         if normalize_phone(row["phone"]) == norm_phone:
             return True
-    return False
-
-
-def handle_delete(handler, conn: sqlite3.Connection, user: dict, path: str) -> bool:
-    if path.startswith("/api/customers/") and len(path.strip("/").split("/")) == 3:
-        if not authorize(handler, user, "parties"):
-            return True
-        cid = int(path.split("/")[3])
-        has_links = conn.execute(
-            "SELECT 1 FROM bills WHERE customer_id = ? UNION ALL SELECT 1 FROM purchase_invoices WHERE supplier_id = ? LIMIT 1",
-            (cid, cid),
-        ).fetchone()
-        if has_links:
-            handler.send_json({"error": "Cannot delete a party that has existing sales or purchase invoices."}, 400)
-            return True
-        conn.execute("DELETE FROM customers WHERE id = ?", (cid,))
-        handler.send_json({"ok": True})
-        return True
     return False
 
 
@@ -109,6 +73,24 @@ def handle_get(handler, conn: sqlite3.Connection, user: dict, path: str, qs: dic
             c["portal_user_id"] = matched["id"] if matched else None
             c["portal_username"] = matched["username"] if matched else ""
         handler.send_json({"customers": customers})
+        return True
+
+    if path.startswith("/api/clients/") and path.endswith("/portal-toggle"):
+        if not authorize(handler, user, "parties"):
+            return True
+        uid = int(path.split("/")[3])
+        client_row = conn.execute("SELECT id, username, role FROM users WHERE id = ? AND role = 'client'", (uid,)).fetchone()
+        if not client_row:
+            handler.send_json({"error": "Client portal user not found"}, 404)
+            return True
+        enable = bool(body.get("enabled"))
+        conn.execute("UPDATE users SET is_active = ? WHERE id = ?", (1 if enable else 0, uid))
+        handler.send_json({
+            "ok": True,
+            "portal_enabled": enable,
+            "portal_user_id": uid,
+            "portal_username": client_row["username"],
+        })
         return True
 
     if path == "/api/clients":
@@ -315,6 +297,24 @@ def handle_post(handler, conn: sqlite3.Connection, user: dict, path: str, body: 
             }, 201)
         except sqlite3.IntegrityError:
             handler.send_json({"error": f"Username '{username}' already exists"}, 409)
+        return True
+
+    if path.startswith("/api/clients/") and path.endswith("/portal-toggle"):
+        if not authorize(handler, user, "parties"):
+            return True
+        uid = int(path.split("/")[3])
+        client_row = conn.execute("SELECT id, username, role FROM users WHERE id = ? AND role = 'client'", (uid,)).fetchone()
+        if not client_row:
+            handler.send_json({"error": "Client portal user not found"}, 404)
+            return True
+        enable = bool(body.get("enabled"))
+        conn.execute("UPDATE users SET is_active = ? WHERE id = ?", (1 if enable else 0, uid))
+        handler.send_json({
+            "ok": True,
+            "portal_enabled": enable,
+            "portal_user_id": uid,
+            "portal_username": client_row["username"],
+        })
         return True
 
     if path == "/api/clients":

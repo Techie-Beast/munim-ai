@@ -1,5 +1,5 @@
 /* Parties register (Customers & Suppliers), split workspace, ledger, and client portal logins */
-import { api, closeModal, esc, fmtINR, hasPerm, openModal, state, toast, triggerLoadAll, triggerRender } from "../state.js";
+import { api, closeModal, dateMatchesPeriod, esc, fmtINR, hasPerm, openModal, renderPeriodSelectHTML, state, toast, triggerLoadAll, triggerRender } from "../state.js";
 import { billOutstandingAmount, formatBillDate } from "../print.js";
 import { draftBillForm, openCreateBillModal, renderCreateBillModal } from "./sales.js";
 import { openEditPurchaseModal, purchaseOutstanding } from "./purchases.js";
@@ -70,14 +70,21 @@ export function getPartyRegister() {
     const payable = party.purchases.reduce((sum, p) => sum + purchaseOutstanding(p), 0);
     const lastBill = party.bills.slice().sort((a, b) => String(b.bill_date).localeCompare(String(a.bill_date)) || Number(b.id) - Number(a.id))[0];
     const role = party.customer?.party_role || (party.purchases.length && party.bills.length ? "BOTH" : party.purchases.length ? "SUPPLIER" : "CUSTOMER");
-    const portalEnabled = Boolean(party.customer?.portal_enabled || party.client?.is_active);
+    const portalEnabled = Boolean(party.customer ? party.customer.portal_enabled : party.client?.is_active);
     const portalUsername = party.customer?.portal_username || party.client?.username || "";
+    const ob = Number(party.customer?.opening_balance || 0);
+    const obCollect = party.customer?.opening_balance_type === "TO_PAY" ? 0 : ob;
+    const obPay = party.customer?.opening_balance_type === "TO_PAY" ? ob : 0;
+    const totCollect = Number((collectible + obCollect).toFixed(2));
+    const totPay = Number((payable + obPay).toFixed(2));
+    const netBalance = Number((totCollect - totPay).toFixed(2));
     return {
       ...party,
       index,
       outstanding,
-      collectible,
-      payable,
+      collectible: totCollect,
+      payable: totPay,
+      netBalance,
       role,
       lastBill,
       portalEnabled,
@@ -85,6 +92,13 @@ export function getPartyRegister() {
       type: party.customer?.customer_type || (party.client || party.bills.some((bill) => bill.bill_type === "B2B") ? "B2B" : "B2C"),
     };
   }).sort((a, b) => a.name.localeCompare(b.name));
+}
+
+function renderPartyBalanceChipHTML(party) {
+  const isPay = Number(party.netBalance || 0) < 0;
+  const label = isPay ? "Payable" : "Receivable";
+  const amt = Math.abs(Number(party.netBalance || 0));
+  return `<div class="party-balance-chip ${isPay ? "is-payable" : ""}"><span>${label}</span><strong>${fmtINR(amt)}</strong></div>`;
 }
 
 export function openPartyWorkspace(encodedKey) {
@@ -154,8 +168,10 @@ export function renderPartyWorkspace(parties, party) {
       ${party.client ? `<div><small>PORTAL LOGIN</small><strong>${esc(party.client.username)} · ${party.client.is_active ? "Active" : "Inactive"}</strong></div>` : `<div><small>PORTAL LOGIN</small><strong>No client login linked</strong></div>`}
     </div>`;
   } else if (state.partyDetailTab === "items") {
+    const pPeriod = state.partyItemsPeriod || "ALL";
+    const pItemQ = (state.partyItemsSearch || "").trim().toLocaleLowerCase();
     const itemTotals = new Map();
-    party.bills.forEach((bill) => (bill.items || []).forEach((item) => {
+    party.bills.filter((b) => (b.status || "ACTIVE") !== "CANCELLED" && dateMatchesPeriod(b.bill_date, pPeriod, state.partyItemsCustomStart, state.partyItemsCustomEnd)).forEach((bill) => (bill.items || []).forEach((item) => {
       const name = item.item_name || item.name || "Item";
       const key = `${item.sku || ""}|${name}`;
       const current = itemTotals.get(key) || { name, sku: item.sku || "—", sQty: 0, sTotal: 0, pQty: 0, pTotal: 0 };
@@ -163,7 +179,7 @@ export function renderPartyWorkspace(parties, party) {
       current.sTotal += Number(item.line_total || 0);
       itemTotals.set(key, current);
     }));
-    party.purchases.forEach((pur) => (pur.items || []).forEach((item) => {
+    party.purchases.filter((p) => dateMatchesPeriod(p.purchase_date, pPeriod, state.partyItemsCustomStart, state.partyItemsCustomEnd)).forEach((pur) => (pur.items || []).forEach((item) => {
       const name = item.item_name || item.name || "Item";
       const key = `${item.sku || ""}|${name}`;
       const current = itemTotals.get(key) || { name, sku: item.sku || "—", sQty: 0, sTotal: 0, pQty: 0, pTotal: 0 };
@@ -171,9 +187,17 @@ export function renderPartyWorkspace(parties, party) {
       current.pTotal += Number(item.line_total || 0);
       itemTotals.set(key, current);
     }));
-    const rows = [...itemTotals.values()].map((item) => `<tr><td><strong>${esc(item.name)}</strong><br><small class="muted">${esc(item.sku)}</small></td><td class="num">${item.sQty}</td><td class="num">${fmtINR(item.sTotal)}</td><td class="num">${item.pQty}</td><td class="num">${fmtINR(item.pTotal)}</td></tr>`).join("");
-    detail = `<div class="table-wrap"><table><thead><tr><th>Item</th><th class="num">Sales Qty</th><th class="num">Sales Amt</th><th class="num">Purchase Qty</th><th class="num">Purchase Amt</th></tr></thead><tbody>${rows || `<tr><td colspan="5" class="party-empty">No item transactions for this party.</td></tr>`}</tbody></table></div>`;
+    const itemList = [...itemTotals.values()].filter((it) => !pItemQ || [it.name, it.sku].join(" ").toLocaleLowerCase().includes(pItemQ));
+    const rows = itemList.map((item) => `<tr><td><strong>${esc(item.name)}</strong><br><small class="muted">${esc(item.sku)}</small></td><td class="num">${item.sQty}</td><td class="num">${fmtINR(item.sTotal)}</td><td class="num">${item.pQty}</td><td class="num">${fmtINR(item.pTotal)}</td></tr>`).join("");
+    detail = `<div class="invoice-toolbar">
+      <label class="invoice-search"><span aria-hidden="true">⌕</span><input type="search" placeholder="Search item name or SKU" value="${esc(state.partyItemsSearch || "")}" oninput="state.partyItemsSearch=this.value;renderApp()" /></label>
+      ${renderPeriodSelectHTML(pPeriod, "state.partyItemsPeriod=this.value;renderApp()", "Item report date range")}
+      ${pPeriod === "CUSTOM" ? `<input class="invoice-filter" type="date" value="${esc(state.partyItemsCustomStart)}" onchange="state.partyItemsCustomStart=this.value;renderApp()" /><input class="invoice-filter" type="date" value="${esc(state.partyItemsCustomEnd)}" onchange="state.partyItemsCustomEnd=this.value;renderApp()" />` : ""}
+      <div class="invoice-toolbar-spacer"></div>
+      <span class="list-count-pill">${itemList.length} item${itemList.length === 1 ? "" : "s"}</span>
+    </div><div class="table-wrap"><table><thead><tr><th>Item</th><th class="num">Sales Qty</th><th class="num">Sales Amt</th><th class="num">Purchase Qty</th><th class="num">Purchase Amt</th></tr></thead><tbody>${rows || `<tr><td colspan="5" class="party-empty">No item transactions for this party in the selected filter.</td></tr>`}</tbody></table></div>`;
   } else if (state.partyDetailTab === "ledger") {
+    const lPeriod = state.partyLedgerPeriod || "ALL";
     const allocByBillId = new Map();
     party.paymentsIn.forEach((pi) => {
       (pi.allocations || []).forEach((a) => {
@@ -208,46 +232,107 @@ export function renderPartyWorkspace(parties, party) {
         due: "—",
       });
     });
+    party.purchases.forEach((p) => {
+      events.push({
+        date: p.purchase_date || "",
+        sortId: 200000 + Number(p.id || 0),
+        voucher: "Purchase Invoice",
+        srNo: p.purchase_number,
+        linkHtml: `<button class="party-invoice-link" onclick="openEditPurchaseModal(${p.id})">${esc(p.purchase_number)}</button>`,
+        mode: p.payment_mode || "—",
+        credit: Number(p.grand_total || 0),
+        debit: Number(p.amount_paid || 0),
+        due: p.due_date ? formatBillDate(p.due_date) : "—",
+      });
+    });
     events.sort((a, b) => String(a.date).localeCompare(String(b.date)) || a.sortId - b.sortId);
-    let runningBalance = 0;
-    const ledgerRows = events.map((ev) => {
+    let runningBalance = Number(party.customer?.opening_balance || 0) * (party.customer?.opening_balance_type === "TO_PAY" ? -1 : 1);
+    const computedLedger = events.map((ev) => {
       runningBalance += ev.debit - ev.credit;
-      return `<tr><td>${esc(formatBillDate(ev.date))}</td><td>${esc(ev.voucher)}</td><td>${ev.linkHtml}</td><td>${esc(ev.mode)}</td><td class="num">${ev.credit > 0 ? fmtINR(ev.credit) : "—"}</td><td class="num">${ev.debit > 0 ? fmtINR(ev.debit) : "—"}</td><td class="num"><strong>${fmtINR(runningBalance)}</strong></td><td>${esc(ev.due)}</td></tr>`;
-    }).reverse().join("");
-    const totalSales = party.bills.filter((b) => (b.status || "ACTIVE") !== "CANCELLED").reduce((sum, bill) => sum + Number(bill.grand_total || 0), 0);
-    const totalReceived = party.bills.filter((b) => (b.status || "ACTIVE") !== "CANCELLED").reduce((sum, bill) => sum + Number(bill.amount_received || 0), 0);
+      return { ...ev, balance: runningBalance };
+    });
+    const visibleLedger = computedLedger.filter((ev) => dateMatchesPeriod(ev.date, lPeriod, state.partyLedgerCustomStart, state.partyLedgerCustomEnd));
+    const ledgerRows = visibleLedger.map((ev) => `<tr><td>${esc(formatBillDate(ev.date))}</td><td>${esc(ev.voucher)}</td><td>${ev.linkHtml}</td><td>${esc(ev.mode)}</td><td class="num">${ev.credit > 0 ? fmtINR(ev.credit) : "—"}</td><td class="num">${ev.debit > 0 ? fmtINR(ev.debit) : "—"}</td><td class="num"><strong>${fmtINR(ev.balance)}</strong></td><td>${esc(ev.due)}</td></tr>`).reverse().join("");
+    const periodBills = party.bills.filter((b) => (b.status || "ACTIVE") !== "CANCELLED" && dateMatchesPeriod(b.bill_date, lPeriod, state.partyLedgerCustomStart, state.partyLedgerCustomEnd));
+    const totalSales = periodBills.reduce((sum, bill) => sum + Number(bill.grand_total || 0), 0);
+    const totalReceived = periodBills.reduce((sum, bill) => sum + Number(bill.amount_received || 0), 0);
     const today = new Date();
     today.setHours(0, 0, 0, 0);
-    const overdue = party.bills.filter((bill) => (bill.status || "ACTIVE") !== "CANCELLED" && bill.due_date && new Date(`${bill.due_date}T00:00:00`) < today).reduce((sum, bill) => sum + billOutstandingAmount(bill), 0);
-    detail = `<div class="party-ledger-summary-grid"><div><span>Total Receivable</span><strong>${fmtINR(party.outstanding)}</strong></div><div><span>Overdue</span><strong>${fmtINR(overdue)}</strong></div><div><span>Total Sales</span><strong>${fmtINR(totalSales)}</strong></div><div><span>Total Received</span><strong>${fmtINR(totalReceived)}</strong></div></div><div class="party-report-toolbar"><span>Transactions · all dates</span><div><button class="btn btn-sm btn-outline" onclick="window.print()">Print PDF</button></div></div><div class="table-wrap"><table><thead><tr><th>Date</th><th>Voucher</th><th>Sr No</th><th>Payment Mode</th><th class="num">Credit</th><th class="num">Debit</th><th class="num">Balance</th><th>Due Date</th></tr></thead><tbody>${ledgerRows || `<tr><td colspan="8" class="party-empty">No ledger entries yet.</td></tr>`}</tbody></table></div>`;
+    const overdue = periodBills.filter((bill) => bill.due_date && new Date(`${bill.due_date}T00:00:00`) < today).reduce((sum, bill) => sum + billOutstandingAmount(bill), 0);
+    detail = `<div class="party-ledger-summary-grid"><div><span>Net Receivable</span><strong>${fmtINR(Math.max(0, party.netBalance))}</strong></div><div><span>Overdue</span><strong>${fmtINR(overdue)}</strong></div><div><span>Total Sales</span><strong>${fmtINR(totalSales)}</strong></div><div><span>Total Received</span><strong>${fmtINR(totalReceived)}</strong></div></div><div class="invoice-toolbar" style="margin-bottom:8px;">${renderPeriodSelectHTML(lPeriod, "state.partyLedgerPeriod=this.value;renderApp()", "Ledger date range")}${lPeriod === "CUSTOM" ? `<input class="invoice-filter" type="date" value="${esc(state.partyLedgerCustomStart)}" onchange="state.partyLedgerCustomStart=this.value;renderApp()" /><input class="invoice-filter" type="date" value="${esc(state.partyLedgerCustomEnd)}" onchange="state.partyLedgerCustomEnd=this.value;renderApp()" />` : ""}<div class="invoice-toolbar-spacer"></div><span class="list-count-pill">${visibleLedger.length} entries</span><button class="btn btn-sm btn-outline" onclick="window.print()">Print PDF</button></div><div class="table-wrap"><table><thead><tr><th>Date</th><th>Voucher</th><th>Sr No</th><th>Payment Mode</th><th class="num">Credit</th><th class="num">Debit</th><th class="num">Balance</th><th>Due Date</th></tr></thead><tbody>${ledgerRows || `<tr><td colspan="8" class="party-empty">No ledger entries match this date range.</td></tr>`}</tbody></table></div>`;
   } else {
-    const allTx = [
-      ...party.bills.map((bill) => ({
-        date: bill.bill_date || "",
-        idOrder: Number(bill.id || 0),
-        html: `<tr><td>${esc(formatBillDate(bill.bill_date))}</td><td>Sales Invoice</td><td><button class="party-invoice-link" onclick="openBillDetail(${bill.id})">${esc(bill.bill_number)}</button></td><td><span class="badge ${bill.payment_status === "PAID" ? "badge-paid" : bill.payment_status === "PARTIAL" ? "badge-partial" : "badge-unpaid"}">${bill.payment_status === "PARTIAL" ? "Partially Paid" : bill.payment_status}</span></td><td class="num">${fmtINR(bill.grand_total)}</td><td class="num">${fmtINR(billOutstandingAmount(bill))}</td></tr>`,
-      })),
+    const txPeriod = state.partyTxPeriod || "ALL";
+    const txType = state.partyTxType || "ALL";
+    const txStatus = state.partyTxStatus || "ALL";
+    const txQ = (state.partyTxSearch || "").trim().toLocaleLowerCase();
+    const rawTx = [
+      ...party.bills.map((bill) => {
+        const isCanc = (bill.status || "ACTIVE") === "CANCELLED";
+        const st = isCanc ? "CANCELLED" : bill.payment_status || "UNPAID";
+        return {
+          date: bill.bill_date || "",
+          kind: "Sales Invoice",
+          num: bill.bill_number,
+          statusKey: st,
+          idOrder: Number(bill.id || 0),
+          html: `<tr><td>${esc(formatBillDate(bill.bill_date))}</td><td>Sales Invoice</td><td><button class="party-invoice-link" onclick="openBillDetail(${bill.id})">${esc(bill.bill_number)}</button></td><td><span class="badge ${st === "PAID" ? "badge-paid" : st === "PARTIAL" ? "badge-partial" : "badge-unpaid"}">${st === "PARTIAL" ? "Partially Paid" : st === "CANCELLED" ? "Cancelled" : st}</span></td><td class="num">${fmtINR(bill.grand_total)}</td><td class="num">${fmtINR(billOutstandingAmount(bill))}</td></tr>`,
+        };
+      }),
       ...party.paymentsIn.map((pi) => ({
         date: pi.payment_date || "",
+        kind: "Payment In",
+        num: pi.payment_number,
+        statusKey: "PAID",
         idOrder: 100000 + Number(pi.id || 0),
         html: `<tr><td>${esc(formatBillDate(pi.payment_date))}</td><td>Payment In</td><td><button class="party-invoice-link" onclick="openPaymentInDetailModal(${pi.id})">${esc(pi.payment_number)}</button></td><td><span class="badge badge-paid">${esc(pi.payment_mode || "Cash")}</span></td><td class="num">${fmtINR(pi.amount_received)}</td><td class="num">${pi.discount_amount > 0 ? `Disc ${fmtINR(pi.discount_amount)}` : "Settled"}</td></tr>`,
       })),
       ...party.purchases.map((p) => ({
         date: p.purchase_date || "",
+        kind: "Purchase Invoice",
+        num: p.purchase_number,
+        statusKey: p.payment_status || "UNPAID",
         idOrder: 200000 + Number(p.id || 0),
         html: `<tr><td>${esc(formatBillDate(p.purchase_date))}</td><td>Purchase Invoice</td><td><button class="party-invoice-link" onclick="openEditPurchaseModal(${p.id})">${esc(p.purchase_number)}</button></td><td><span class="badge ${p.payment_status === "PAID" ? "badge-paid" : p.payment_status === "PARTIAL" ? "badge-partial" : "badge-unpaid"}">${esc(p.payment_status)}</span></td><td class="num">${fmtINR(p.grand_total)}</td><td class="num">${fmtINR(purchaseOutstanding(p))}</td></tr>`,
       })),
       ...party.paymentsOut.map((po) => ({
         date: po.payment_date || "",
+        kind: "Payment Out",
+        num: po.payment_number,
+        statusKey: "PAID",
         idOrder: 300000 + Number(po.id || 0),
         html: `<tr><td>${esc(formatBillDate(po.payment_date))}</td><td>Payment Out</td><td><strong>${esc(po.payment_number)}</strong></td><td><span class="badge badge-sent">${esc(po.payment_mode || "Bank")}</span></td><td class="num">${fmtINR(po.amount)}</td><td class="num">Paid</td></tr>`,
       })),
     ].sort((a, b) => String(b.date).localeCompare(String(a.date)) || b.idOrder - a.idOrder);
-    detail = `<div class="table-wrap"><table><thead><tr><th>Date</th><th>Type</th><th>Number</th><th>Status</th><th class="num">Amount</th><th class="num">Balance / Note</th></tr></thead><tbody>${allTx.map((x) => x.html).join("") || `<tr><td colspan="6" class="party-empty">No transactions for this party yet.</td></tr>`}</tbody></table></div>`;
+    const filteredTx = rawTx.filter((tx) => {
+      const dtOk = dateMatchesPeriod(tx.date, txPeriod, state.partyTxCustomStart, state.partyTxCustomEnd);
+      const typeOk = txType === "ALL" || tx.kind === txType;
+      const stOk = txStatus === "ALL" || tx.statusKey === txStatus;
+      const qOk = !txQ || [tx.kind, tx.num, tx.statusKey, tx.date].join(" ").toLocaleLowerCase().includes(txQ);
+      return dtOk && typeOk && stOk && qOk;
+    });
+    detail = `<div class="invoice-toolbar">
+      <label class="invoice-search"><span aria-hidden="true">⌕</span><input type="search" placeholder="Search txn #, type..." value="${esc(state.partyTxSearch || "")}" oninput="state.partyTxSearch=this.value;renderApp()" /></label>
+      ${renderPeriodSelectHTML(txPeriod, "state.partyTxPeriod=this.value;renderApp()", "Transaction date range")}
+      <select aria-label="Transaction type" class="invoice-filter" onchange="state.partyTxType=this.value;renderApp()">
+        <option value="ALL">All Types</option>
+        ${["Sales Invoice", "Payment In", "Purchase Invoice", "Payment Out"].map((t) => `<option value="${t}" ${txType === t ? "selected" : ""}>${t}</option>`).join("")}
+      </select>
+      <select aria-label="Transaction status" class="invoice-filter" onchange="state.partyTxStatus=this.value;renderApp()">
+        <option value="ALL">All Statuses</option>
+        <option value="PAID" ${txStatus === "PAID" ? "selected" : ""}>Paid</option>
+        <option value="PARTIAL" ${txStatus === "PARTIAL" ? "selected" : ""}>Partially Paid</option>
+        <option value="UNPAID" ${txStatus === "UNPAID" ? "selected" : ""}>Unpaid</option>
+        <option value="CANCELLED" ${txStatus === "CANCELLED" ? "selected" : ""}>Cancelled</option>
+      </select>
+      ${txPeriod === "CUSTOM" ? `<input class="invoice-filter" type="date" value="${esc(state.partyTxCustomStart)}" onchange="state.partyTxCustomStart=this.value;renderApp()" /><input class="invoice-filter" type="date" value="${esc(state.partyTxCustomEnd)}" onchange="state.partyTxCustomEnd=this.value;renderApp()" />` : ""}
+      <div class="invoice-toolbar-spacer"></div>
+      <span class="list-count-pill">Showing ${filteredTx.length} of ${rawTx.length}</span>
+    </div><div class="table-wrap"><table><thead><tr><th>Date</th><th>Type</th><th>Number</th><th>Status</th><th class="num">Amount</th><th class="num">Balance / Note</th></tr></thead><tbody>${filteredTx.map((x) => x.html).join("") || `<tr><td colspan="6" class="party-empty">No transactions match these filters.</td></tr>`}</tbody></table></div>`;
   }
+  const canEdit = hasPerm("parties");
   return `<div class="party-workspace">
     <aside class="party-workspace-list"><div class="party-workspace-list-head"><button class="btn btn-sm btn-outline" onclick="state.partySelectedKey='';renderApp()">← All Parties</button><input type="search" placeholder="Search parties" value="${esc(state.partySearch)}" oninput="state.partySearch=this.value;renderApp()" /></div><div class="party-workspace-list-scroll">${listRows || `<div class="party-empty">No parties match this search.</div>`}</div></aside>
-    <section class="party-workspace-detail"><div class="party-detail-heading"><div><small>${esc(party.role)} · ${esc(party.type)}</small><h2>${esc(party.name)}</h2><span>${esc(party.customer?.phone || party.client?.phone || "No phone number")}</span></div><div class="party-detail-actions"><div class="party-balance-chip"><small>${party.payable > 0 ? "PAYABLE" : "RECEIVABLE"}</small><strong>${fmtINR(party.payable > 0 && party.outstanding === 0 ? party.payable : party.outstanding)}</strong></div>${party.customer ? `<button class="btn btn-outline" onclick="handlePartyPortalToggle(${party.customer.id}, ${!party.portalEnabled}, '${esc(party.name)}')">${party.portalEnabled ? "Portal: ON" : "Enable Portal"}</button><button class="btn btn-outline" onclick="openEditPartyModal(${party.customer.id})">Edit Party</button>` : ""}${hasPerm("sales") ? `<button class="btn btn-primary" onclick="createInvoiceForParty('${encodeURIComponent(party.key)}')">Create Sales Invoice</button>` : ""}</div></div>
+    <section class="party-workspace-detail"><div class="party-detail-heading"><div><small>${esc(party.role)} · ${esc(party.type)}</small><h2>${esc(party.name)}</h2><span>${esc(party.customer?.phone || party.client?.phone || "No phone number")}</span></div><div class="party-detail-actions">${renderPartyBalanceChipHTML(party)}${canEdit && (party.customer || party.client) ? `<button class="btn btn-outline" onclick="handlePartyPortalToggle(${party.customer?.id || "null"}, ${party.client?.id || "null"}, ${!party.portalEnabled}, '${esc(party.name)}')">${party.portalEnabled ? "Disable Portal" : "Enable Portal"}</button>` : ""}${party.customer ? `<button class="btn btn-outline" onclick="openEditPartyModal(${party.customer.id})">Edit Party</button>` : ""}${hasPerm("sales") ? `<button class="btn btn-primary" onclick="createInvoiceForParty('${encodeURIComponent(party.key)}')">Create Sales Invoice</button>` : ""}</div></div>
       <div class="party-detail-tabs">${tabs.map(([key, label]) => `<button class="${state.partyDetailTab === key ? "active" : ""}" onclick="setPartyDetailTab('${key}')">${label}</button>`).join("")}</div>${detail}</section>
     </div>`;
 }
@@ -265,12 +350,13 @@ export function renderCustomers() {
   const payTotal = parties.reduce((sum, party) => sum + party.payable, 0);
   const canEditParties = hasPerm("parties");
   const rows = filtered.map((party) => {
-    const custId = party.customer?.id;
+    const custId = party.customer?.id || null;
+    const clientId = party.client?.id || null;
     const phoneDisplay = party.customer?.phone || party.client?.phone || "—";
-    const portalCell = custId && canEditParties
+    const portalCell = (custId || clientId) && canEditParties
       ? `<td onclick="event.stopPropagation()">
-           <label class="portal-toggle" title="${party.portalEnabled ? `Portal Active (${party.portalUsername})` : "Enable Client Portal for this party"}">
-             <input type="checkbox" ${party.portalEnabled ? "checked" : ""} onchange="handlePartyPortalToggle(${custId}, this.checked, '${esc(party.name)}')" />
+           <label class="portal-toggle" title="${party.portalEnabled ? `Portal Active (${party.portalUsername}) — click to disable` : "Enable Client Portal for this party"}">
+             <input type="checkbox" ${party.portalEnabled ? "checked" : ""} onchange="handlePartyPortalToggle(${custId}, ${clientId}, this.checked, '${esc(party.name)}')" />
              <span class="portal-toggle-slider"></span>
              <span class="portal-toggle-label">${party.portalEnabled ? "On" : "Off"}</span>
            </label>
@@ -282,12 +368,12 @@ export function renderCustomers() {
       <td>${esc(phoneDisplay)}</td>
       <td>${esc(party.role)}</td>
       ${portalCell}
-      <td class="num">${party.payable > 0 ? `<span class="muted">Pay</span> ${fmtINR(party.payable)}` : fmtINR(party.outstanding)}</td>
+      <td class="num">${party.netBalance < 0 ? `<span class="muted">Pay</span> ${fmtINR(Math.abs(party.netBalance))}` : fmtINR(party.netBalance)}</td>
     </tr>`;
   }).join("");
 
   const categories = [...new Set((state.customers || []).map((c) => c.category).filter(Boolean))].sort();
-  return `<div class="topbar"><h2>All Parties (${parties.length})</h2><div style="display:flex;gap:8px;flex-wrap:wrap;"><button class="btn btn-outline" onclick="switchTab('shared_ledger')">SharedLedger</button>${canEditParties ? `<button class="btn btn-primary" onclick="openAddCustomerModal()">+ Create Party</button>` : ""}</div></div>
+  return `<div class="topbar"><h2>All Parties (${parties.length})</h2><div class="invoice-top-actions"><button class="btn btn-sm btn-outline" onclick="switchTab('shared_ledger')">SharedLedger</button>${hasPerm("reports") ? `<button class="btn btn-sm btn-outline" onclick="switchTab('reports')">Reports</button>` : ""}${hasPerm("settings") ? `<button class="btn btn-sm btn-outline" onclick="switchTab('settings')">⚙ Settings</button>` : ""}<button class="btn btn-sm btn-outline invoice-shortcut-button" title="Keyboard shortcuts" aria-label="Keyboard shortcuts" onclick="openKeyboardShortcutPanel()">⌨</button></div></div>
     <div class="party-summary-tabs four-col"><button class="${state.partyFilter === "ALL" ? "active" : ""}" onclick="state.partyFilter='ALL';renderApp()"><span>All Parties</span><strong>${parties.length}</strong></button><button class="${state.partyFilter === "SUPPLIERS" ? "active" : ""}" onclick="state.partyFilter='SUPPLIERS';renderApp()"><span>Suppliers</span><strong>${parties.filter((p) => p.role === "SUPPLIER" || p.role === "BOTH" || p.purchases.length > 0).length}</strong></button><button class="${state.partyFilter === "TO_COLLECT" ? "active" : ""}" onclick="state.partyFilter='TO_COLLECT';renderApp()"><span>To Collect</span><strong>${fmtINR(collectTotal)}</strong></button><button class="${state.partyFilter === "TO_PAY" ? "active" : ""}" onclick="state.partyFilter='TO_PAY';renderApp()"><span>To Pay</span><strong>${fmtINR(payTotal)}</strong></button></div>
     <div class="card party-register-card">
       <div class="party-register-tools" style="justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
@@ -298,7 +384,10 @@ export function renderCustomers() {
             ${categories.map((cat) => `<option value="${esc(cat)}" ${state.partyCategory === cat ? "selected" : ""}>${esc(cat)}</option>`).join("")}
           </select>
         </div>
-        <span class="list-count-pill">Showing ${filtered.length} of ${parties.length} parties</span>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+          <span class="list-count-pill">Showing ${filtered.length} of ${parties.length} parties</span>
+          ${canEditParties ? `<button class="btn btn-primary" onclick="openAddCustomerModal()">+ Create Party</button>` : ""}
+        </div>
       </div>
       <div class="table-wrap"><table class="party-register-table"><thead><tr><th>Party Name</th><th>Type / Category</th><th>Mobile Number</th><th>Role</th><th>Client Portal</th><th class="num">Balance</th></tr></thead><tbody>${rows || `<tr><td colspan="6" class="party-empty">No parties match this filter.</td></tr>`}</tbody></table></div>
     </div>`;
@@ -306,27 +395,30 @@ export function renderCustomers() {
 
 export function renderSharedLedger() {
   const parties = getPartyRegister();
-  const activeKey = state.sharedLedgerKey || parties[0]?.key || "";
-  const party = parties.find((p) => p.key === activeKey) || parties[0];
+  const rawSelKey = state.sharedLedgerKey ? decodeURIComponent(String(state.sharedLedgerKey)) : "";
+  const party = parties.find((p) => p.key === rawSelKey) || parties[0];
   const q = (state.partySearch || "").trim().toLocaleLowerCase();
   const list = parties.filter((p) => !q || p.name.toLocaleLowerCase().includes(q));
   const listHTML = list.map((p) => `
     <button class="party-list-row ${party && p.key === party.key ? "active" : ""}" onclick="state.sharedLedgerKey='${encodeURIComponent(p.key)}';renderApp()">
       <span><strong>${esc(p.name)}</strong><small>${esc(p.role)} · ${esc(p.type)}</small></span>
-      <strong>${p.payable > 0 ? `Pay ${fmtINR(p.payable)}` : fmtINR(p.outstanding)}</strong>
+      <strong>${p.netBalance < 0 ? `Pay ${fmtINR(Math.abs(p.netBalance))}` : fmtINR(p.netBalance)}</strong>
     </button>`).join("");
-  const txRows = party ? [
+  const slPeriod = state.sharedLedgerPeriod || "ALL";
+  const slType = state.sharedLedgerType || "ALL";
+  const rawTx = party ? [
     ...party.bills.map((b) => ({ dt: b.bill_date, kind: "Sales Invoice", num: b.bill_number, amt: b.grand_total, st: b.payment_status })),
     ...party.paymentsIn.map((pi) => ({ dt: pi.payment_date, kind: "Payment In", num: pi.payment_number, amt: pi.amount_received, st: pi.payment_mode || "Cash" })),
     ...party.purchases.map((p) => ({ dt: p.purchase_date, kind: "Purchase Invoice", num: p.purchase_number, amt: p.grand_total, st: p.payment_status })),
     ...party.paymentsOut.map((po) => ({ dt: po.payment_date, kind: "Payment Out", num: po.payment_number, amt: po.amount, st: po.payment_mode || "Bank" })),
   ].sort((a, b) => String(b.dt).localeCompare(String(a.dt))) : [];
+  const txRows = rawTx.filter((t) => dateMatchesPeriod(t.dt, slPeriod, state.sharedLedgerCustomStart, state.sharedLedgerCustomEnd) && (slType === "ALL" || t.kind === slType));
   return `
     <div class="topbar">
       <h2>SharedLedger (${parties.length} Parties)</h2>
-      <div style="display:flex;gap:8px;align-items:center;">
+      <div class="invoice-top-actions">
         <span class="view-only-pill">👁 View Only Mode</span>
-        <button class="btn btn-outline" onclick="switchTab('customers')">← All Parties</button>
+        <button class="btn btn-sm btn-outline" onclick="switchTab('customers')">← All Parties</button>
       </div>
     </div>
     <div class="party-workspace">
@@ -339,22 +431,46 @@ export function renderSharedLedger() {
           <div class="party-detail-heading">
             <div><small>SHARED PARTY LEDGER · VIEW ONLY</small><h2>${esc(party.name)}</h2><span>${esc(party.customer?.phone || party.client?.phone || "No phone")} · ${esc(party.role)}</span></div>
             <div class="party-detail-actions">
-              <div class="party-balance-chip"><small>${party.payable > 0 ? "PAYABLE" : "RECEIVABLE"}</small><strong>${fmtINR(party.payable > 0 ? party.payable : party.outstanding)}</strong></div>
+              ${renderPartyBalanceChipHTML(party)}
               <button class="btn btn-outline" onclick="window.print()">Print Ledger</button>
             </div>
           </div>
-          <div class="table-wrap"><table><thead><tr><th>Date</th><th>Transaction Type</th><th>Transaction #</th><th class="num">Amount</th><th>Status</th></tr></thead><tbody>${txRows.map((t) => `<tr><td>${esc(formatBillDate(t.dt))}</td><td>${esc(t.kind)}</td><td><strong>${esc(t.num)}</strong></td><td class="num"><strong>${fmtINR(t.amt)}</strong></td><td><span class="badge ${t.st === "PAID" ? "badge-paid" : t.st === "PARTIAL" ? "badge-partial" : "badge-unpaid"}">${esc(t.st)}</span></td></tr>`).join("") || `<tr><td colspan="5" class="party-empty">No transactions in SharedLedger yet.</td></tr>`}</tbody></table></div>
+          <div class="invoice-toolbar">
+            ${renderPeriodSelectHTML(slPeriod, "state.sharedLedgerPeriod=this.value;renderApp()", "SharedLedger date range")}
+            <select aria-label="SharedLedger transaction type" class="invoice-filter" onchange="state.sharedLedgerType=this.value;renderApp()">
+              <option value="ALL">All Types</option>
+              ${["Sales Invoice", "Payment In", "Purchase Invoice", "Payment Out"].map((t) => `<option value="${t}" ${slType === t ? "selected" : ""}>${t}</option>`).join("")}
+            </select>
+            ${slPeriod === "CUSTOM" ? `<input class="invoice-filter" type="date" value="${esc(state.sharedLedgerCustomStart)}" onchange="state.sharedLedgerCustomStart=this.value;renderApp()" /><input class="invoice-filter" type="date" value="${esc(state.sharedLedgerCustomEnd)}" onchange="state.sharedLedgerCustomEnd=this.value;renderApp()" />` : ""}
+            <div class="invoice-toolbar-spacer"></div>
+            <span class="list-count-pill">Showing ${txRows.length} of ${rawTx.length}</span>
+          </div>
+          <div class="table-wrap"><table><thead><tr><th>Date</th><th>Transaction Type</th><th>Transaction #</th><th class="num">Amount</th><th>Status</th></tr></thead><tbody>${txRows.map((t) => `<tr><td>${esc(formatBillDate(t.dt))}</td><td>${esc(t.kind)}</td><td><strong>${esc(t.num)}</strong></td><td class="num"><strong>${fmtINR(t.amt)}</strong></td><td><span class="badge ${t.st === "PAID" ? "badge-paid" : t.st === "PARTIAL" ? "badge-partial" : "badge-unpaid"}">${esc(t.st)}</span></td></tr>`).join("") || `<tr><td colspan="5" class="party-empty">No transactions match this filter.</td></tr>`}</tbody></table></div>
         ` : `<div class="party-empty">Select a party to view its read-only SharedLedger.</div>`}
       </section>
     </div>`;
 }
 
-export async function handlePartyPortalToggle(customerId, enable, partyName = "") {
-  const customer = state.customers.find((c) => Number(c.id) === Number(customerId));
+export async function handlePartyPortalToggle(customerId, clientId, enable, partyName = "") {
+  const cid = customerId && customerId !== "null" ? Number(customerId) : null;
+  const uid = clientId && clientId !== "null" ? Number(clientId) : null;
+  if (!cid && uid) {
+    try {
+      await api(`/api/clients/${uid}/portal-toggle`, { method: "POST", body: JSON.stringify({ enabled: Boolean(enable) }) });
+      toast(`Client Portal ${enable ? "enabled" : "disabled"} for ${partyName || "party"}`);
+      await triggerLoadAll();
+      triggerRender();
+    } catch (err) {
+      toast(err.message, true);
+      triggerRender();
+    }
+    return;
+  }
+  const customer = state.customers.find((c) => Number(c.id) === Number(cid));
   if (!customer) { toast("Save this party to Parties register first before enabling portal.", true); triggerRender(); return; }
   if (!enable) {
     try {
-      await api(`/api/parties/${customerId}/portal-toggle`, { method: "POST", body: JSON.stringify({ enabled: false }) });
+      await api(`/api/parties/${cid}/portal-toggle`, { method: "POST", body: JSON.stringify({ enabled: false }) });
       toast(`Client Portal disabled for ${customer.name}`);
       await triggerLoadAll();
       triggerRender();
@@ -366,7 +482,7 @@ export async function handlePartyPortalToggle(customerId, enable, partyName = ""
   }
   if (customer.portal_user_id) {
     try {
-      await api(`/api/parties/${customerId}/portal-toggle`, { method: "POST", body: JSON.stringify({ enabled: true }) });
+      await api(`/api/parties/${cid}/portal-toggle`, { method: "POST", body: JSON.stringify({ enabled: true }) });
       toast(`Client Portal enabled (${customer.portal_username})`);
       await triggerLoadAll();
       triggerRender();
@@ -377,10 +493,10 @@ export async function handlePartyPortalToggle(customerId, enable, partyName = ""
     return;
   }
   const phoneDigits = String(customer.phone || "").replace(/\D+/g, "");
-  const suggestedUser = phoneDigits.length >= 7 ? phoneDigits.slice(-10) : String(customer.name || "client").toLowerCase().replace(/[^a-z0-9]+/g, "").slice(0, 14) || `party${customerId}`;
+  const suggestedUser = phoneDigits.length >= 7 ? phoneDigits.slice(-10) : String(customer.name || "client").toLowerCase().replace(/[^a-z0-9]+/g, "").slice(0, 14) || `party${cid}`;
   openModal(
     `Enable Client Portal — ${partyName || customer.name}`,
-    `<form onsubmit="submitEnablePartyPortal(event, ${customerId})">
+    `<form onsubmit="submitEnablePartyPortal(event, ${cid})">
        <p style="font-size:13px;color:#475569;margin-top:0;">Create portal login credentials so <strong>${esc(customer.name)}</strong> can sign in with their phone or username and place orders directly.</p>
        <div class="form-grid">
          <div class="field"><label>Portal Username</label><input id="pt-user" required value="${esc(suggestedUser)}" /></div>

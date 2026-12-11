@@ -1,5 +1,5 @@
 /* Categorized business expenses register, Expense With GST + ITC Eligibility, Itemized composer, and AI receipt scan */
-import { api, closeModal, esc, fmtINR, isAiScanEnabled, openModal, state, toast, triggerLoadAll, triggerRender } from "../state.js";
+import { api, closeModal, dateMatchesPeriod, esc, fmtINR, hasPerm, isAiScanEnabled, openModal, renderPeriodSelectHTML, state, toast, triggerLoadAll, triggerRender } from "../state.js";
 import { formatBillDate } from "../print.js";
 import { runBillScan } from "../scan.js";
 import { isNetworkError, queueOfflineMutation } from "../sync.js";
@@ -24,10 +24,12 @@ let editingExpenseId = null;
 export function renderExpenses() {
   const list = state.expenses || [];
   const query = (state.expenseSearch || "").trim().toLowerCase();
+  const ePeriod = state.expensePeriod || "ALL";
   const filtered = list.filter((e) => {
+    const dtOk = dateMatchesPeriod(e.expense_date, ePeriod, state.expenseCustomStart, state.expenseCustomEnd);
     const catOk = state.expenseCategory === "ALL" || e.category === state.expenseCategory;
     const txt = [e.expense_number, e.category, e.party_name, e.original_invoice_no, e.notes].join(" ").toLowerCase();
-    return catOk && (!query || txt.includes(query));
+    return dtOk && catOk && (!query || txt.includes(query));
   });
 
   const totalAmt = list.reduce((s, e) => s + Number(e.total_amount || 0), 0);
@@ -53,9 +55,11 @@ export function renderExpenses() {
   return `
     <div class="topbar">
       <h2>Expenses (${list.length})</h2>
-      <div style="display:flex;gap:8px;flex-wrap:wrap;">
-        <button class="btn btn-outline" onclick="switchTab('mfg_costs')">Label Costs Ledger</button>
-        <button class="btn btn-primary" onclick="openExpenseModal()">+ Create Expense</button>
+      <div class="invoice-top-actions">
+        <button class="btn btn-sm btn-outline" onclick="switchTab('mfg_costs')">Label Costs Ledger</button>
+        ${hasPerm("reports") ? `<button class="btn btn-sm btn-outline" onclick="switchTab('reports')">Reports</button>` : ""}
+        ${hasPerm("settings") ? `<button class="btn btn-sm btn-outline" onclick="switchTab('settings')">⚙ Settings</button>` : ""}
+        <button class="btn btn-sm btn-outline invoice-shortcut-button" title="Keyboard shortcuts" aria-label="Keyboard shortcuts" onclick="openKeyboardShortcutPanel()">⌨</button>
       </div>
     </div>
     <div class="invoice-stats-grid three-col">
@@ -65,6 +69,8 @@ export function renderExpenses() {
     </div>
     <div class="invoice-toolbar">
       <label class="invoice-search"><span aria-hidden="true">⌕</span><input type="search" placeholder="Search expense, vendor, ref #" value="${esc(state.expenseSearch)}" oninput="state.expenseSearch=this.value;renderApp()" /></label>
+      ${renderPeriodSelectHTML(ePeriod, "state.expensePeriod=this.value;renderApp()", "Expense date range")}
+      ${ePeriod === "CUSTOM" ? `<input class="invoice-filter" type="date" value="${esc(state.expenseCustomStart)}" onchange="state.expenseCustomStart=this.value;renderApp()" /><input class="invoice-filter" type="date" value="${esc(state.expenseCustomEnd)}" onchange="state.expenseCustomEnd=this.value;renderApp()" />` : ""}
       <select class="invoice-filter" onchange="state.expenseCategory=this.value;renderApp()">
         <option value="ALL">All Expenses Categories</option>
         ${EXPENSE_CATEGORIES.map((c) => `<option value="${esc(c)}" ${state.expenseCategory === c ? "selected" : ""}>${esc(c)}</option>`).join("")}

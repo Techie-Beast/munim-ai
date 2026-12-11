@@ -1,5 +1,5 @@
 /* Phase 3B Purchase Suite: Purchase Return, Debit Note, and Purchase Order (+30d Valid Till & PO-to-Purchase conversion) */
-import { api, closeModal, copyLink, esc, fmtINR, hasPerm, openModal, state, toast, triggerLoadAll, triggerRender } from "../state.js";
+import { api, closeModal, copyLink, dateMatchesPeriod, esc, fmtINR, hasPerm, openModal, renderPeriodSelectHTML, resetDraftObject, state, toast, triggerLoadAll, triggerRender } from "../state.js";
 import { formatBillDate } from "../print.js";
 
 const PVOUCHER_CFG = {
@@ -32,7 +32,7 @@ const PVOUCHER_CFG = {
   },
 };
 
-let pvDraft = {};
+export const pvDraft = {};
 let pvItems = [];
 let editingPvId = null;
 
@@ -53,11 +53,13 @@ export function renderPurchaseVoucherRegister(vtype) {
   const canEdit = hasPerm("purchases");
   const all = (state.purchaseVouchers || []).filter((v) => v.voucher_type === vtype);
   const q = (state.purchaseVoucherSearch || "").trim().toLocaleLowerCase();
+  const pvPeriod = state.pvPeriod || "ALL";
   const statusFilter = cfg.supportsConvert ? (state.purchaseVoucherFilter || "OPEN") : "ALL";
   const filtered = all.filter((v) => {
+    const dtOk = dateMatchesPeriod(v.voucher_date, pvPeriod);
     const stOk = statusFilter === "ALL" || String(v.status || "OPEN").toUpperCase() === statusFilter;
     const textOk = !q || [v.voucher_number, v.supplier_name, v.linked_purchase_number].join(" ").toLocaleLowerCase().includes(q);
-    return stOk && textOk;
+    return dtOk && stOk && textOk;
   });
 
   const rows = filtered.map((v) => {
@@ -83,13 +85,16 @@ export function renderPurchaseVoucherRegister(vtype) {
   return `
     <div class="topbar">
       <h2>${esc(cfg.title)} (${all.length})</h2>
-      <div style="display:flex;gap:8px;flex-wrap:wrap;">
-        <button class="btn btn-outline" onclick="switchTab('purchases')">Purchase Invoices</button>
-        ${canEdit ? `<button class="btn btn-primary" onclick="openCreatePurchaseVoucherModal('${vtype}')">+ Create ${esc(cfg.singular)}</button>` : ""}
+      <div class="invoice-top-actions">
+        <button class="btn btn-sm btn-outline" onclick="switchTab('purchases')">Purchase Invoices</button>
+        ${hasPerm("reports") ? `<button class="btn btn-sm btn-outline" onclick="switchTab('reports')">Reports</button>` : ""}
+        ${hasPerm("settings") ? `<button class="btn btn-sm btn-outline" onclick="switchTab('settings')">⚙ Settings</button>` : ""}
+        <button class="btn btn-sm btn-outline invoice-shortcut-button" title="Keyboard shortcuts" aria-label="Keyboard shortcuts" onclick="openKeyboardShortcutPanel()">⌨</button>
       </div>
     </div>
     <div class="invoice-toolbar">
       <label class="invoice-search"><span aria-hidden="true">⌕</span><input type="search" placeholder="Search number, supplier..." value="${esc(state.purchaseVoucherSearch || "")}" oninput="state.purchaseVoucherSearch=this.value;triggerRender()" /></label>
+      ${renderPeriodSelectHTML(pvPeriod, "state.pvPeriod=this.value;triggerRender()", `${cfg.singular} date range`)}
       ${cfg.supportsConvert ? `<select class="invoice-filter" onchange="state.purchaseVoucherFilter=this.value;triggerRender()">
         <option value="OPEN" ${statusFilter === "OPEN" ? "selected" : ""}>Show Open Orders</option>
         <option value="ALL" ${statusFilter === "ALL" ? "selected" : ""}>Show All Orders</option>
@@ -98,6 +103,7 @@ export function renderPurchaseVoucherRegister(vtype) {
       </select>` : ""}
       <div class="invoice-toolbar-spacer"></div>
       <span class="list-count-pill">Showing ${filtered.length} of ${all.length}</span>
+      ${canEdit ? `<button class="btn btn-primary" onclick="openCreatePurchaseVoucherModal('${vtype}')">+ Create ${esc(cfg.singular)}</button>` : ""}
     </div>
     <div class="card invoice-table-card">
       <div class="table-wrap">
@@ -117,7 +123,7 @@ export function openDebitNoteForPurchase(purchaseId) {
 export function openCreatePurchaseVoucherModal(vtype, prefillPurchase = null) {
   editingPvId = null;
   const t = todayIso();
-  pvDraft = {
+  resetDraftObject(pvDraft, {
     voucher_type: vtype,
     supplier_id: prefillPurchase?.supplier_id ? String(prefillPurchase.supplier_id) : "",
     supplier_name: prefillPurchase?.supplier_name || "",
@@ -136,7 +142,7 @@ export function openCreatePurchaseVoucherModal(vtype, prefillPurchase = null) {
     additional_charge_gst_rate: 0,
     auto_round_off: false,
     notes: "",
-  };
+  });
   pvItems = prefillPurchase
     ? (prefillPurchase.items || []).map((it) => ({
         product_id: it.product_id || "",
@@ -157,7 +163,7 @@ export function openEditPurchaseVoucherModal(vtype, id) {
   const v = (state.purchaseVouchers || []).find((x) => Number(x.id) === Number(id) && x.voucher_type === vtype);
   if (!v) return;
   editingPvId = Number(id);
-  pvDraft = {
+  resetDraftObject(pvDraft, {
     voucher_type: vtype,
     supplier_id: v.supplier_id ? String(v.supplier_id) : "",
     supplier_name: v.supplier_name || "",
@@ -176,7 +182,7 @@ export function openEditPurchaseVoucherModal(vtype, id) {
     additional_charge_gst_rate: Number(v.additional_charge_gst_rate || 0),
     auto_round_off: false,
     notes: v.notes || "",
-  };
+  });
   pvItems = (v.items || []).map((it) => ({ ...it }));
   renderPurchaseVoucherComposer();
 }

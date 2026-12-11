@@ -53,7 +53,44 @@ export const state = {
   inventorySelectedId: null,
   inventoryDetailTab: "details",
   expenseCategory: "ALL",
+  expensePeriod: "ALL",
+  expenseCustomStart: "",
+  expenseCustomEnd: "",
   expenseSearch: "",
+  payInPeriod: "ALL",
+  voucherPeriod: "ALL",
+  purchasePeriod: "ALL",
+  payOutPeriod: "ALL",
+  payOutSearch: "",
+  pvPeriod: "ALL",
+  partyTxPeriod: "ALL",
+  partyTxCustomStart: "",
+  partyTxCustomEnd: "",
+  partyTxType: "ALL",
+  partyTxStatus: "ALL",
+  partyTxSearch: "",
+  partyLedgerPeriod: "ALL",
+  partyLedgerCustomStart: "",
+  partyLedgerCustomEnd: "",
+  partyItemsPeriod: "ALL",
+  partyItemsCustomStart: "",
+  partyItemsCustomEnd: "",
+  partyItemsSearch: "",
+  sharedLedgerPeriod: "ALL",
+  sharedLedgerCustomStart: "",
+  sharedLedgerCustomEnd: "",
+  sharedLedgerType: "ALL",
+  invFilterMode: "ALL",
+  invTypeFilter: "ALL",
+  invStockPeriod: "ALL",
+  invStockCustomStart: "",
+  invStockCustomEnd: "",
+  invStockType: "ALL",
+  invPartyPeriod: "ALL",
+  invPartyCustomStart: "",
+  invPartyCustomEnd: "",
+  invPartySearch: "",
+  invPartyRole: "ALL",
   offlineMode: false,
   pendingSyncCount: 0,
   lastSyncedAt: "",
@@ -74,6 +111,77 @@ export function triggerRender() {
 
 export async function triggerLoadAll() {
   return loadAllFn();
+}
+
+export const PERIOD_OPTIONS = [
+  ["TODAY", "Today"],
+  ["YESTERDAY", "Yesterday"],
+  ["THIS_WEEK", "This week"],
+  ["LAST_WEEK", "Last week"],
+  ["LAST_7", "Last 7 days"],
+  ["THIS_MONTH", "This month"],
+  ["PREVIOUS_MONTH", "Previous month"],
+  ["30D", "Last 30 days"],
+  ["THIS_QUARTER", "This quarter"],
+  ["PREVIOUS_QUARTER", "Previous quarter"],
+  ["THIS_FY", "Current fiscal year"],
+  ["LAST_FY", "Previous fiscal year"],
+  ["LAST_365", "Last 365 days"],
+  ["ALL", "All dates"],
+  ["CUSTOM", "Custom"],
+];
+
+export function periodStartDate(period, customStart = "") {
+  const today = new Date();
+  const start = new Date(today.getFullYear(), today.getMonth(), today.getDate());
+  const monday = (d) => { const v = new Date(d); v.setDate(v.getDate() - ((v.getDay() + 6) % 7)); return v; };
+  if (period === "YESTERDAY") start.setDate(start.getDate() - 1);
+  else if (period === "THIS_WEEK") return monday(start);
+  else if (period === "LAST_WEEK") { const lm = monday(start); lm.setDate(lm.getDate() - 7); return lm; }
+  else if (period === "LAST_7") start.setDate(start.getDate() - 6);
+  else if (period === "THIS_MONTH") start.setDate(1);
+  else if (period === "PREVIOUS_MONTH") { start.setDate(1); start.setMonth(start.getMonth() - 1); }
+  else if (period === "30D") start.setDate(start.getDate() - 29);
+  else if (period === "THIS_QUARTER") start.setMonth(Math.floor(start.getMonth() / 3) * 3, 1);
+  else if (period === "PREVIOUS_QUARTER") start.setMonth(Math.floor(start.getMonth() / 3) * 3 - 3, 1);
+  else if (period === "THIS_FY") start.setFullYear(start.getMonth() >= 3 ? start.getFullYear() : start.getFullYear() - 1, 3, 1);
+  else if (period === "LAST_FY") start.setFullYear(start.getMonth() >= 3 ? start.getFullYear() - 1 : start.getFullYear() - 2, 3, 1);
+  else if (period === "LAST_365") start.setDate(start.getDate() - 364);
+  else if (period === "CUSTOM") return customStart ? new Date(`${customStart}T00:00:00`) : null;
+  else if (period === "TODAY") return start;
+  else return null;
+  return start;
+}
+
+export function dateMatchesPeriod(dateStr, period = "ALL", customStart = "", customEnd = "") {
+  if (!period || period === "ALL") return true;
+  const iso = String(dateStr || "").slice(0, 10);
+  if (!iso) return false;
+  const dt = new Date(`${iso}T00:00:00`);
+  if (Number.isNaN(dt.getTime())) return false;
+  const start = periodStartDate(period, customStart);
+  const today = new Date();
+  today.setHours(23, 59, 59, 999);
+  let end = new Date(9999, 11, 31);
+  if (period === "TODAY") end = today;
+  else if (period === "YESTERDAY" && start) { end = new Date(start); end.setHours(23, 59, 59, 999); }
+  else if ((period === "THIS_WEEK" || period === "LAST_WEEK") && start) { end = new Date(start); end.setDate(end.getDate() + 6); end.setHours(23, 59, 59, 999); }
+  else if (period === "PREVIOUS_MONTH" && start) end = new Date(start.getFullYear(), start.getMonth() + 1, 0, 23, 59, 59, 999);
+  else if ((period === "THIS_QUARTER" || period === "PREVIOUS_QUARTER") && start) end = new Date(start.getFullYear(), start.getMonth() + 3, 0, 23, 59, 59, 999);
+  else if (period === "LAST_FY" && start) end = new Date(start.getFullYear() + 1, 2, 31, 23, 59, 59, 999);
+  else if (period === "CUSTOM") end = customEnd ? new Date(`${customEnd}T23:59:59`) : new Date(9999, 11, 31);
+  else if (start && !["30D", "LAST_7", "LAST_365"].includes(period)) end = today;
+  return (!start || dt >= start) && dt <= end;
+}
+
+export function renderPeriodSelectHTML(value, onchangeExpr, ariaLabel = "Date range") {
+  return `<select aria-label="${esc(ariaLabel)}" class="invoice-filter" onchange="${onchangeExpr}">${PERIOD_OPTIONS.map(([k, lbl]) => `<option value="${k}" ${value === k ? "selected" : ""}>${esc(lbl)}</option>`).join("")}</select>`;
+}
+
+export function resetDraftObject(target, next) {
+  Object.keys(target).forEach((k) => delete target[k]);
+  Object.assign(target, next || {});
+  return target;
 }
 
 export const fmtINR = (n) =>

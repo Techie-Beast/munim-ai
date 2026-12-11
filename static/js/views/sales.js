@@ -1,12 +1,12 @@
 /* Sales invoices, invoice composer/editor, delivery confirmation, and quotations */
-import { api, closeModal, copyLink, esc, fmtINR, hasPerm, isAiScanEnabled, openModal, state, toast, triggerLoadAll, triggerRender } from "../state.js";
+import { api, closeModal, copyLink, dateMatchesPeriod, esc, fmtINR, hasPerm, isAiScanEnabled, openModal, renderPeriodSelectHTML, resetDraftObject, state, toast, triggerLoadAll, triggerRender } from "../state.js";
 import { billOutstandingAmount, formatBillDate, renderImportedInvoiceDocument, renderPrintableBillHTML } from "../print.js";
 import { matchCatalogProduct, matchPartyByNameOrGstin, runBillScan } from "../scan.js";
 import { isNetworkError, queueOfflineMutation } from "../sync.js";
 
 let showBillBulkMenu = false;
-export let draftBillItems = [];
-export let draftBillForm = {};
+export const draftBillItems = [];
+export const draftBillForm = {};
 let createBillPreview = false;
 let editingBillId = null;
 let pendingSalesScanFile = null;
@@ -577,12 +577,12 @@ function getEffectiveProductPrice(product, billType) {
 
 export function openCreateBillModal(billType = "B2C") {
   editingBillId = null;
-  draftBillItems = [];
+  draftBillItems.length = 0;
   createBillPreview = false;
   const now = new Date();
   const date = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
   const defaultDays = getDefaultDueDays();
-  draftBillForm = {
+  resetDraftObject(draftBillForm, {
     bill_type: billType || "B2C",
     manual_bill_type: false,
     customer_id: "",
@@ -615,7 +615,7 @@ export function openCreateBillModal(billType = "B2C") {
     repeat_end_date: "",
     notes: "",
     mark_fully_paid: false,
-  };
+  });
   renderCreateBillModal();
 }
 
@@ -632,7 +632,7 @@ export function openEditBillModal(id) {
   let repeatCfg = null;
   try { repeatCfg = bill.repeat_config_json ? JSON.parse(bill.repeat_config_json) : null; } catch { repeatCfg = null; }
   const roVal = Number(bill.round_off || 0);
-  draftBillForm = {
+  resetDraftObject(draftBillForm, {
     bill_type: bill.bill_type || (bill.customer_gstin ? "B2B" : "B2C"),
     manual_bill_type: true,
     customer_id: bill.customer_id ? String(bill.customer_id) : "",
@@ -665,8 +665,9 @@ export function openEditBillModal(id) {
     repeat_end_date: repeatCfg?.end_date || "",
     notes: bill.notes || "",
     mark_fully_paid: bill.payment_status === "PAID",
-  };
-  draftBillItems = (bill.items || []).map((item) => ({
+  });
+  draftBillItems.length = 0;
+  draftBillItems.push(...(bill.items || []).map((item) => ({
     product_id: item.product_id || "",
     sku: item.sku || "",
     item_name: item.item_name || "",
@@ -676,7 +677,7 @@ export function openEditBillModal(id) {
     unit_price: Number(item.unit_price || 0),
     discount_pct: Number(item.discount_pct || 0),
     gst_rate: Number(item.gst_rate || 0),
-  }));
+  })));
   renderCreateBillModal();
 }
 
@@ -714,7 +715,7 @@ export function togglePartyCombo(open) {
   const drop = document.getElementById("b-party-combo-list");
   if (!drop) return;
   if (open) {
-    renderBillPartyComboResults(document.getElementById("b-party-search")?.value || "");
+    renderBillPartyComboResults(document.getElementById("b-cname")?.value || "");
     drop.classList.add("open");
   } else {
     drop.classList.remove("open");
@@ -733,20 +734,26 @@ export function updateBillDraft(key, value) {
     const termEl = document.getElementById("b-payment-terms");
     if (termEl) termEl.value = "custom";
   }
-  if (key === "customer_gstin" && !draftBillForm.manual_bill_type) {
-    const nextType = String(value || "").trim() ? "B2B" : "B2C";
-    if (nextType !== draftBillForm.bill_type) {
-      draftBillForm.bill_type = nextType;
-      const badge = document.getElementById("invoice-type-badge");
-      if (badge) {
-        badge.textContent = nextType;
-        badge.className = `badge ${nextType === "B2B" ? "badge-b2b" : "badge-b2c"}`;
+  if (key === "customer_gstin") {
+    const hasG = Boolean(String(value || "").trim());
+    if (!draftBillForm.manual_bill_type) {
+      const nextType = hasG ? "B2B" : "B2C";
+      if (nextType !== draftBillForm.bill_type) {
+        draftBillForm.bill_type = nextType;
+        const badge = document.getElementById("invoice-type-badge");
+        if (badge) {
+          badge.textContent = nextType;
+          badge.className = `badge ${nextType === "B2B" ? "badge-b2b" : "badge-b2c"}`;
+        }
+        const toggle = document.getElementById("b-is-b2b");
+        if (toggle) toggle.checked = nextType === "B2B";
       }
-      const toggle = document.getElementById("b-is-b2b");
-      if (toggle) toggle.checked = nextType === "B2B";
     }
+    const gstHint = document.getElementById("bill-gstin-req-hint");
+    if (gstHint) gstHint.style.display = draftBillForm.bill_type === "B2B" && !hasG ? "block" : "none";
   }
   if (key === "customer_name") {
+    draftBillForm.customer_id = "";
     const canSave = Boolean(String(value || "").trim());
     ["btn-save-bill", "btn-save-new-bill"].forEach((id) => {
       const btn = document.getElementById(id);
@@ -755,7 +762,11 @@ export function updateBillDraft(key, value) {
     const guardHint = document.getElementById("bill-party-guard-hint");
     if (guardHint) guardHint.style.display = canSave ? "none" : "block";
   }
-  if (key !== "amount_received" && key !== "mark_fully_paid") draftBillForm.mark_fully_paid = false;
+  if (key === "amount_received") {
+    draftBillForm.mark_fully_paid = false;
+    const paidChk = document.getElementById("b-mark-fully-paid");
+    if (paidChk) paidChk.checked = false;
+  }
   refreshBillSummary();
 }
 
@@ -949,17 +960,67 @@ export function renderBillItemRows() {
 
 export function renderBillPreview() {
   const totals = getDraftBillTotals();
-  return `<div class="invoice-preview-paper">
-    <div class="invoice-preview-head"><div><small>TAX INVOICE</small><h2>${esc(state.settings.business_name || "Vanya Traders")}</h2><p>${esc(state.settings.business_address || "")}</p></div><div><strong>Sales Invoice (${esc(draftBillForm.bill_type)})</strong><p>${esc(draftBillForm.bill_date || "")}${draftBillForm.due_date ? ` • Due ${esc(draftBillForm.due_date)}` : ""}</p></div></div>
-    <div class="invoice-preview-party"><small>BILL TO</small><strong>${esc(draftBillForm.customer_name || "Customer name")}</strong><span>${esc(draftBillForm.customer_address || "")}</span>${draftBillForm.customer_gstin ? `<span>GSTIN: ${esc(draftBillForm.customer_gstin)}</span>` : ""}</div>
-    <div class="table-wrap"><table><thead><tr><th>Item</th><th>HSN</th><th>Qty</th><th>Price</th><th class="num">Amount</th></tr></thead><tbody>${draftBillItems.map((item) => { const product = state.products.find((entry) => String(entry.id) === String(item.product_id)); return `<tr><td>${esc(product?.name || item.item_name || "Item")}</td><td>${esc(product?.hsn_code || item.hsn_code || "—")}</td><td>${Number(item.qty || 0)}</td><td>${fmtINR(item.unit_price)}</td><td class="num">${fmtINR(Number(item.qty || 0) * Number(item.unit_price || 0))}</td></tr>`; }).join("") || `<tr><td colspan="5">No items added</td></tr>`}</tbody></table></div>
-    <div class="invoice-preview-total"><span>Subtotal</span><strong>${fmtINR(totals.subtotal)}</strong><span>Tax</span><strong>${fmtINR(totals.tax)}</strong><span>Delivery, label &amp; extra</span><strong>${fmtINR(totals.delivery + totals.labelCost + totals.additional)}</strong><span>Discount</span><strong>− ${fmtINR(totals.discount)}</strong><span>Round Off</span><strong>${fmtINR(totals.roundOff)}</strong><span class="total">Total</span><strong class="total">${fmtINR(totals.total)}</strong></div>
-    ${draftBillForm.notes ? `<div class="invoice-preview-notes"><strong>Notes</strong><p>${esc(draftBillForm.notes)}</p></div>` : ""}
-  </div>`;
+  const existing = editingBillId ? state.bills.find((b) => Number(b.id) === Number(editingBillId)) : null;
+  const bizState = String(state.settings?.business_state || "Haryana").trim().toLocaleLowerCase();
+  const custState = String(draftBillForm.customer_state || bizState).trim().toLocaleLowerCase();
+  const interstate = custState !== bizState;
+  const previewItems = draftBillItems.map((it) => {
+    const prod = state.products.find((p) => String(p.id) === String(it.product_id));
+    const qty = Number(it.qty || 1);
+    const uPrice = Number(it.unit_price || 0);
+    const discPct = Math.min(100, Math.max(0, Number(it.discount_pct || 0)));
+    const net = qty * uPrice * (1 - discPct / 100);
+    const gstR = Number(it.gst_rate ?? prod?.gst_rate ?? 0);
+    const gstAmt = Number((net * gstR / 100).toFixed(2));
+    return {
+      ...it,
+      item_name: prod?.name || it.item_name || "Item",
+      hsn_code: prod?.hsn_code || it.hsn_code || "",
+      unit: prod?.unit || it.unit || "Unit",
+      qty,
+      unit_price: uPrice,
+      gst_rate: gstR,
+      gst_amount: gstAmt,
+      line_total: Number((net + gstAmt).toFixed(2)),
+    };
+  });
+  const rec = Number(draftBillForm.amount_received || 0);
+  const previewBill = {
+    bill_number: existing?.bill_number || `${state.settings?.invoice_prefix || "VT/IN/26-27/"}PREVIEW`,
+    bill_type: draftBillForm.bill_type || (draftBillForm.customer_gstin ? "B2B" : "B2C"),
+    bill_date: draftBillForm.bill_date,
+    due_date: draftBillForm.due_date,
+    customer_name: draftBillForm.customer_name || "Customer name",
+    customer_phone: draftBillForm.customer_phone || "",
+    customer_address: draftBillForm.customer_address || "",
+    customer_gstin: draftBillForm.customer_gstin || "",
+    customer_state: draftBillForm.customer_state || state.settings?.business_state || "Haryana",
+    subtotal: Number(totals.subtotal.toFixed(2)),
+    gst_total: Number(totals.tax.toFixed(2)),
+    cgst_total: interstate ? 0 : Number((totals.tax / 2).toFixed(2)),
+    sgst_total: interstate ? 0 : Number((totals.tax / 2).toFixed(2)),
+    igst_total: interstate ? Number(totals.tax.toFixed(2)) : 0,
+    delivery_cost: totals.delivery,
+    label_printing_cost: totals.labelCost,
+    additional_charges: totals.additional,
+    additional_charge_label: draftBillForm.additional_charge_label || "Additional Charges",
+    discount_amount: totals.discount,
+    round_off: totals.roundOff,
+    grand_total: totals.total,
+    amount_received: rec,
+    payment_status: rec >= totals.total && totals.total > 0 ? "PAID" : rec > 0 ? "PARTIAL" : "UNPAID",
+    payment_mode: draftBillForm.payment_mode || "Cash",
+    notes: draftBillForm.notes || "",
+    items: previewItems,
+  };
+  return `<div class="invoice-preview-wrap">${renderPrintableBillHTML(previewBill, state.settings, false)}</div>`;
 }
 
 export function renderCreateBillModal() {
+  const prevScroll = document.querySelector(".invoice-editor-screen")?.scrollTop || 0;
   const billType = draftBillForm.bill_type || (draftBillForm.customer_gstin ? "B2B" : "B2C");
+  const isB2B = billType === "B2B";
+  const hasGstin = Boolean(String(draftBillForm.customer_gstin || "").trim());
   const customers = state.customers.slice().sort((a, b) => (a.company_name || a.name).localeCompare(b.company_name || b.name));
   const previewClass = createBillPreview ? "preview-mode" : "";
   const itemTotal = draftBillItems.length;
@@ -984,9 +1045,9 @@ export function renderCreateBillModal() {
           <button type="button" class="btn btn-outline" onclick="closeModal()">← Exit</button>
           <div class="invoice-editor-title">
             <strong>${invoiceHeading}</strong>
-            <span id="invoice-type-badge" class="badge ${billType === "B2B" ? "badge-b2b" : "badge-b2c"}">${billType}</span>
+            <span id="invoice-type-badge" class="badge ${isB2B ? "badge-b2b" : "badge-b2c"}">${billType}</span>
             <label style="display:inline-flex;align-items:center;gap:5px;font-size:12.5px;margin-left:8px;cursor:pointer;">
-              <input id="b-is-b2b" type="checkbox" ${billType === "B2B" ? "checked" : ""} onchange="toggleBillB2B(this.checked)" /> Mark as B2B
+              <input id="b-is-b2b" type="checkbox" ${isB2B ? "checked" : ""} onchange="toggleBillB2B(this.checked)" /> Mark as B2B
             </label>
           </div>
           <div class="invoice-editor-mode"><button type="button" class="${!createBillPreview ? "active" : ""}" onclick="setCreateBillPreview(false)">Edit Mode</button><button type="button" class="${createBillPreview ? "active" : ""}" onclick="setCreateBillPreview(true)">Preview Mode</button></div>
@@ -1003,7 +1064,7 @@ export function renderCreateBillModal() {
               <button id="sales-scan-btn" class="btn btn-primary invoice-scan-proceed" type="button" ${!aiEnabled ? "disabled" : ""} onclick="runSalesScan()">${aiEnabled ? "Scan & Autofill" : "Scan Disabled"}</button>
               <p id="invoice-scan-status" class="invoice-scan-status">${aiEnabled ? "Gemini AI key active for photos & PDFs." : "AI Smart Bill Scan is disabled until a Gemini API key is configured in Settings."}</p>
             </section>
-            <div class="invoice-rail-tip"><strong>Quick tips</strong><span>Unified numbering (${esc(state.settings.invoice_prefix || "VT/IN/26-27/")}).</span><span>Default due date is bill date + ${defDays} days.</span><span>Entering a GSTIN auto-marks the bill as B2B.</span></div>
+            <div class="invoice-rail-tip"><strong>Quick tips</strong><span>Unified numbering (${esc(state.settings.invoice_prefix || "VT/IN/26-27/")}).</span><span>Default due date is bill date + ${defDays} days.</span><span>B2B invoices require Customer GSTIN.</span></div>
           </aside>
           <main class="invoice-editor-main">
             ${createBillPreview ? renderBillPreview() : `
@@ -1012,15 +1073,15 @@ export function renderCreateBillModal() {
                   <div class="invoice-section-heading"><div><small>Bill To</small><h2>Party details</h2></div><button type="button" class="btn btn-sm btn-outline" onclick="openAddCustomerModal()">+ Add Party</button></div>
                   <div class="invoice-party-grid">
                     <div class="field invoice-customer-pick">
-                      <label>Search saved party (${customers.length})</label>
+                      <label>Customer / Business Name * <span class="muted">(${customers.length} saved parties)</span></label>
                       <div class="party-combo-wrap">
-                        <input id="b-party-search" autocomplete="off" placeholder="Search party by name, phone or GSTIN..." value="${esc(draftBillForm.party_query || "")}" onfocus="togglePartyCombo(true)" oninput="draftBillForm.party_query=this.value;renderBillPartyComboResults(this.value)" onblur="setTimeout(()=>togglePartyCombo(false), 160)" />
+                        <input id="b-cname" required autocomplete="off" placeholder="Search saved party or type new customer name..." value="${esc(draftBillForm.customer_name)}" onfocus="togglePartyCombo(true)" oninput="updateBillDraft('customer_name', this.value);renderBillPartyComboResults(this.value)" onblur="setTimeout(()=>togglePartyCombo(false), 180)" />
                         <div id="b-party-combo-list" class="party-combo-dropdown"></div>
                       </div>
+                      <small id="bill-party-guard-hint" style="color:#dc2626;font-size:11px;display:${canSaveBill ? "none" : "block"};margin-top:4px;">Select or enter a party name to enable Save.</small>
                     </div>
-                      <div class="field"><label>Customer / Business Name *</label><input id="b-cname" required value="${esc(draftBillForm.customer_name)}" oninput="updateBillDraft('customer_name', this.value)" /><small id="bill-party-guard-hint" style="color:#dc2626;font-size:11px;display:${canSaveBill ? "none" : "block"};margin-top:4px;">Select or enter a party name to enable Save.</small></div>
                     <div class="field"><label>Phone</label><input id="b-cphone" value="${esc(draftBillForm.customer_phone)}" oninput="updateBillDraft('customer_phone', this.value)" /></div>
-                    <div class="field"><label>GSTIN (auto-marks B2B)</label><input id="b-cgstin" value="${esc(draftBillForm.customer_gstin)}" oninput="updateBillDraft('customer_gstin', this.value)" /></div>
+                    <div class="field"><label>GSTIN ${isB2B ? "<span style=\"color:#dc2626;\">* (Required for B2B)</span>" : "(auto-marks B2B)"}</label><input id="b-cgstin" ${isB2B ? "required" : ""} value="${esc(draftBillForm.customer_gstin)}" placeholder="${isB2B ? "Enter 15-digit GSTIN *" : "Optional unless B2B"}" oninput="updateBillDraft('customer_gstin', this.value)" /><small id="bill-gstin-req-hint" style="color:#dc2626;font-size:11px;display:${isB2B && !hasGstin ? "block" : "none"};margin-top:4px;">GSTIN is mandatory for B2B invoices.</small></div>
                     <div class="field"><label>State</label><input id="b-cstate" value="${esc(draftBillForm.customer_state)}" oninput="updateBillDraft('customer_state', this.value)" /></div>
                     <div class="field"><label>Billing address</label><input id="b-caddr" value="${esc(draftBillForm.customer_address)}" oninput="updateBillDraft('customer_address', this.value)" /></div>
                   </div>
@@ -1062,34 +1123,33 @@ export function renderCreateBillModal() {
                 <aside class="invoice-editor-card invoice-summary-card">
                   <div class="invoice-section-heading"><div><small>Totals</small><h2>Payment summary</h2></div></div>
                   <div class="invoice-cost-fields">
-                    <label>Delivery cost <span>₹</span><input type="number" min="0" step="0.01" value="${Number(draftBillForm.delivery_cost || 0)}" oninput="updateBillDraft('delivery_cost', this.value)" /></label>
-                    <label>Label printing cost <span>₹</span><input type="number" min="0" step="0.01" value="${Number(draftBillForm.label_printing_cost || 0)}" oninput="updateBillDraft('label_printing_cost', this.value)" /></label>
-                    <label style="grid-column:1 / -1;">
-                      <span style="display:flex;justify-content:space-between;align-items:center;width:100%;margin-bottom:4px;"><span>Additional charges</span><select aria-label="Additional charge GST" style="width:auto;padding:2px 6px;font-size:11.5px;" onchange="draftBillForm.additional_charge_gst_rate=Number(this.value||0);refreshBillSummary()">${[0, 5, 12, 18, 28].map((r) => `<option value="${r}" ${Number(draftBillForm.additional_charge_gst_rate || 0) === r ? "selected" : ""}>GST ${r}%</option>`).join("")}</select></span>
-                      <div style="display:flex;gap:6px;width:100%;">
-                        <input style="flex:1;" placeholder="Charge label" value="${esc(draftBillForm.additional_charge_label || "Additional Charges")}" oninput="draftBillForm.additional_charge_label=this.value" />
-                        <input style="width:95px;" type="number" min="0" step="0.01" value="${Number(draftBillForm.additional_charges || 0)}" oninput="updateBillDraft('additional_charges', this.value)" />
+                    <label><span>Delivery cost</span><span>₹</span><input type="number" min="0" step="0.01" value="${Number(draftBillForm.delivery_cost || 0)}" oninput="updateBillDraft('delivery_cost', this.value)" /></label>
+                    <label><span>Label printing cost</span><span>₹</span><input type="number" min="0" step="0.01" value="${Number(draftBillForm.label_printing_cost || 0)}" oninput="updateBillDraft('label_printing_cost', this.value)" /></label>
+                    <div class="invoice-cost-block">
+                      <div class="invoice-cost-sub">
+                        <input style="flex:1;min-width:0;" placeholder="Additional charges label" value="${esc(draftBillForm.additional_charge_label || "Additional Charges")}" oninput="draftBillForm.additional_charge_label=this.value" />
+                        <select aria-label="Additional charge GST" style="width:auto;padding:2px 6px;font-size:11.5px;" onchange="draftBillForm.additional_charge_gst_rate=Number(this.value||0);refreshBillSummary()">${[0, 5, 12, 18, 28].map((r) => `<option value="${r}" ${Number(draftBillForm.additional_charge_gst_rate || 0) === r ? "selected" : ""}>GST ${r}%</option>`).join("")}</select>
                       </div>
-                    </label>
-                    <label style="grid-column:1 / -1;">
-                      <span style="display:flex;justify-content:space-between;align-items:center;width:100%;margin-bottom:4px;">
-                        <span>Invoice Discount ₹</span>
+                      <label><span>Additional charges</span><span>₹</span><input type="number" min="0" step="0.01" value="${Number(draftBillForm.additional_charges || 0)}" oninput="updateBillDraft('additional_charges', this.value)" /></label>
+                    </div>
+                    <div class="invoice-cost-block">
+                      <div class="invoice-cost-sub">
                         <span class="tax-mode-pill">
                           <button type="button" class="${draftBillForm.discount_mode === "BEFORE_TAX" ? "active" : ""}" onclick="draftBillForm.discount_mode='BEFORE_TAX';renderCreateBillModal()">Before Tax</button>
                           <button type="button" class="${draftBillForm.discount_mode !== "BEFORE_TAX" ? "active" : ""}" onclick="draftBillForm.discount_mode='AFTER_TAX';renderCreateBillModal()">After Tax</button>
                         </span>
-                      </span>
-                      <input type="number" min="0" step="0.01" value="${Number(draftBillForm.discount_amount || 0)}" oninput="updateBillDraft('discount_amount', this.value)" />
-                    </label>
+                      </div>
+                      <label><span>Invoice Discount</span><span>₹</span><input type="number" min="0" step="0.01" value="${Number(draftBillForm.discount_amount || 0)}" oninput="updateBillDraft('discount_amount', this.value)" /></label>
+                    </div>
                   </div>
-                  <div class="invoice-payment-tools" style="margin:6px 0 8px;flex-wrap:wrap;gap:6px;">
-                    <label><input type="checkbox" ${draftBillForm.auto_round_off ? "checked" : ""} onchange="draftBillForm.auto_round_off=this.checked;renderCreateBillModal()" /> Auto Round Off</label>
+                  <div class="invoice-payment-tools" style="margin:6px 0 8px;flex-wrap:wrap;gap:6px;justify-content:space-between;">
+                    <label style="cursor:pointer;"><input id="b-auto-round" type="checkbox" ${draftBillForm.auto_round_off ? "checked" : ""} onchange="draftBillForm.auto_round_off=this.checked;renderCreateBillModal()" /> Auto Round Off</label>
                     ${!draftBillForm.auto_round_off ? `<span style="display:inline-flex;gap:4px;align-items:center;">
-                      <select style="padding:2px 6px;font-size:11.5px;" onchange="draftBillForm.round_off_dir=this.value;refreshBillSummary()">
+                      <select style="width:auto;padding:2px 6px;font-size:11.5px;" onchange="draftBillForm.round_off_dir=this.value;refreshBillSummary()">
                         <option value="ADD" ${draftBillForm.round_off_dir !== "REDUCE" ? "selected" : ""}>+ Add</option>
                         <option value="REDUCE" ${draftBillForm.round_off_dir === "REDUCE" ? "selected" : ""}>− Reduce</option>
                       </select>
-                      <input type="number" min="0" step="0.01" style="width:74px;padding:3px 6px;" value="${Math.abs(Number(draftBillForm.round_off || 0))}" oninput="draftBillForm.round_off=this.value;refreshBillSummary()" />
+                      <input type="number" min="0" step="0.01" style="width:74px;padding:3px 6px;text-align:right;" value="${Math.abs(Number(draftBillForm.round_off || 0))}" oninput="draftBillForm.round_off=this.value;refreshBillSummary()" />
                     </span>` : `<strong id="invoice-round-off" style="font-size:12.5px;">₹0.00</strong>`}
                   </div>
                   <div class="invoice-total-row"><span>Subtotal</span><strong id="invoice-subtotal">₹0.00</strong></div><div class="invoice-total-row"><span>Tax</span><strong id="invoice-tax-total">₹0.00</strong></div><div class="invoice-total-row invoice-grand-row"><span>Total Amount</span><strong id="invoice-grand-total">₹0.00</strong></div>
@@ -1099,7 +1159,7 @@ export function renderCreateBillModal() {
                   </div>
                   ${draftBillForm.use_split_payments ? `<div class="split-pay-rows">${splitRows}<button type="button" class="btn btn-sm btn-outline" onclick="addBillSplitPayment()">+ Add Payment Mode</button></div>` : ""}
                   <div class="invoice-payment-row" style="${draftBillForm.use_split_payments ? "margin-top:6px;opacity:.75;" : ""}"><span>₹</span><input id="b-amount-received" type="number" min="0" step="0.01" ${draftBillForm.use_split_payments ? "readonly" : ""} value="${Number(draftBillForm.amount_received || 0)}" oninput="updateBillDraft('amount_received', this.value)" /><select id="b-payment-mode" ${draftBillForm.use_split_payments ? "disabled" : ""} onchange="updateBillDraft('payment_mode', this.value)"><option ${draftBillForm.payment_mode === "Cash" ? "selected" : ""}>Cash</option><option ${draftBillForm.payment_mode === "UPI" ? "selected" : ""}>UPI</option><option ${draftBillForm.payment_mode === "Bank Transfer" ? "selected" : ""}>Bank Transfer</option><option ${draftBillForm.payment_mode === "Card" ? "selected" : ""}>Card</option><option ${draftBillForm.payment_mode === "Cheque" ? "selected" : ""}>Cheque</option></select></div>
-                  ${!draftBillForm.use_split_payments ? `<div class="invoice-payment-tools"><label><input type="checkbox" ${draftBillForm.mark_fully_paid ? "checked" : ""} onchange="draftBillForm.mark_fully_paid=this.checked;if(this.checked)document.getElementById('b-amount-received').value=getDraftBillTotals().total.toFixed(2);else document.getElementById('b-amount-received').value='0';draftBillForm.amount_received=document.getElementById('b-amount-received').value;refreshBillSummary()" /> Mark as fully paid</label></div>` : ""}
+                  ${!draftBillForm.use_split_payments ? `<div class="invoice-payment-tools"><label><input id="b-mark-fully-paid" type="checkbox" ${draftBillForm.mark_fully_paid ? "checked" : ""} onchange="draftBillForm.mark_fully_paid=this.checked;if(this.checked)document.getElementById('b-amount-received').value=getDraftBillTotals().total.toFixed(2);else document.getElementById('b-amount-received').value='0';draftBillForm.amount_received=document.getElementById('b-amount-received').value;refreshBillSummary()" /> Mark as fully paid</label></div>` : ""}
                   <div class="invoice-total-row invoice-balance-row"><span>Balance Amount</span><strong id="invoice-balance">₹0.00</strong></div>
                 </aside>
               </section>`}
@@ -1108,6 +1168,8 @@ export function renderCreateBillModal() {
       </form>
       <div class="invoice-item-picker" id="bill-item-picker"><div class="invoice-item-picker-dialog"><div class="invoice-picker-header"><div><small>PRODUCT CATALOG</small><h2>Add Items to Invoice</h2></div><button type="button" class="icon-action" aria-label="Close item picker" onclick="closeBillItemPicker()">×</button></div><div class="invoice-picker-tools"><input id="bill-item-search" type="search" placeholder="Search item, SKU, HSN or category" oninput="renderBillItemPickerRows()" /><button type="button" class="btn btn-outline" onclick="closeBillItemPicker()">Done</button></div><div class="invoice-picker-list" id="bill-item-list"></div></div></div>
     </div>`;
+  const scroller = document.querySelector(".invoice-editor-screen");
+  if (scroller && prevScroll > 0) scroller.scrollTop = prevScroll;
   if (!createBillPreview) {
     renderBillItemRows();
     refreshBillSummary();
@@ -1147,7 +1209,8 @@ export async function runSalesScan() {
       bill_type: gstin ? "B2B" : draftBillForm.bill_type,
     });
     if (Array.isArray(ex.items) && ex.items.length) {
-      draftBillItems = ex.items.map((it) => {
+      draftBillItems.length = 0;
+      draftBillItems.push(...ex.items.map((it) => {
         const prod = matchCatalogProduct(it);
         return {
           product_id: prod ? prod.id : "",
@@ -1159,7 +1222,7 @@ export async function runSalesScan() {
           unit_price: Number(it.unit_price || prod?.b2c_price || 0),
           gst_rate: Number(it.gst_rate ?? prod?.gst_rate ?? 0),
         };
-      });
+      }));
     }
     renderCreateBillModal();
     toast(res.warning || `Extracted invoice via ${res.source === "gemini" ? "Gemini AI" : "Local PDF"}. Please review before saving.`);
@@ -1245,6 +1308,10 @@ export async function submitBill(e, saveAndNew = false) {
     });
     if (!items.length) throw new Error("Add at least one item before saving the invoice.");
     if (!String(draftBillForm.customer_name || "").trim()) throw new Error("Enter a customer name before saving the invoice.");
+    if (billType === "B2B" && !String(draftBillForm.customer_gstin || "").trim()) {
+      document.getElementById("b-cgstin")?.focus();
+      throw new Error("Customer GSTIN is required when marking a bill as B2B.");
+    }
     const totals = getDraftBillTotals();
     const total = totals.total;
     const rawSplit = draftBillForm.use_split_payments ? (draftBillForm.split_payments || []).filter((r) => Number(r.amount || 0) > 0) : [];
@@ -1350,15 +1417,22 @@ export function renderQuotations() {
   return `
     <div class="topbar">
       <h2>Quotation / Estimate (${allQuotes.length})</h2>
-      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
-        <select class="invoice-filter" onchange="state.quoteFilter=this.value;triggerRender()">
-          <option value="ALL" ${filter === "ALL" ? "selected" : ""}>Show All (${allQuotes.length})</option>
-          <option value="OPEN" ${filter === "OPEN" ? "selected" : ""}>Show Open</option>
-          <option value="CONVERTED" ${filter === "CONVERTED" ? "selected" : ""}>Converted</option>
-          <option value="CLOSED" ${filter === "CLOSED" ? "selected" : ""}>Closed</option>
-        </select>
-        <button class="btn btn-primary" onclick="openCreateQuoteModal()">+ Create Quotation</button>
+      <div class="invoice-top-actions">
+        ${hasPerm("reports") ? `<button class="btn btn-sm btn-outline" onclick="switchTab('reports')">Reports</button>` : ""}
+        ${hasPerm("settings") ? `<button class="btn btn-sm btn-outline" onclick="switchTab('settings')">⚙ Settings</button>` : ""}
+        <button class="btn btn-sm btn-outline invoice-shortcut-button" title="Keyboard shortcuts" aria-label="Keyboard shortcuts" onclick="openKeyboardShortcutPanel()">⌨</button>
       </div>
+    </div>
+    <div class="invoice-toolbar">
+      <select class="invoice-filter" onchange="state.quoteFilter=this.value;triggerRender()">
+        <option value="ALL" ${filter === "ALL" ? "selected" : ""}>Show All (${allQuotes.length})</option>
+        <option value="OPEN" ${filter === "OPEN" ? "selected" : ""}>Show Open</option>
+        <option value="CONVERTED" ${filter === "CONVERTED" ? "selected" : ""}>Converted</option>
+        <option value="CLOSED" ${filter === "CLOSED" ? "selected" : ""}>Closed</option>
+      </select>
+      <div class="invoice-toolbar-spacer"></div>
+      <span class="list-count-pill">Showing ${filtered.length} of ${allQuotes.length}</span>
+      <button class="btn btn-primary" onclick="openCreateQuoteModal()">+ Create Quotation</button>
     </div>
     <div class="card">
       <div class="table-wrap">
