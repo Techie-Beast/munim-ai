@@ -1,7 +1,7 @@
 /* Application shell, routing, auth, shortcuts, offline PWA & sync bindings */
 import { api, closeModal, copyLink, esc, hasPerm, openModal, registerAppHooks, state, toast } from "./state.js";
 import { renderPrintableBillHTML, renderPrintableQuoteHTML, renderPrintableSalesVoucherHTML } from "./print.js";
-import { refreshDashboard, renderDashboard, toggleOverviewPrivacy } from "./views/dashboard.js";
+import { refreshDashboard, renderDashboard, selectDashChartBar, toggleOverviewPrivacy } from "./views/dashboard.js";
 import * as sales from "./views/sales.js";
 import * as salesVouchers from "./views/sales_vouchers.js";
 import * as inventory from "./views/inventory.js";
@@ -567,6 +567,7 @@ Object.assign(window, {
   openUnbuiltModule,
   openKeyboardShortcutPanel,
   refreshDashboard,
+  selectDashChartBar,
   toggleOverviewPrivacy,
   toast,
   ...sales,

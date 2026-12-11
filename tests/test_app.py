@@ -528,6 +528,26 @@ class TestVanyaBill(unittest.TestCase):
         }, token=tok)
         self.assertEqual(upd_exp_code, 200)
 
+        # 6. Direct Record Payment on Invoice auto-creates Payment In receipt & Dashboard series include purchases/expenses
+        _, unpaid_b = self.req("POST", "/api/bills", {
+            "customer_name": "Payment Sync Buyer",
+            "items": [{"product_id": prod["id"], "qty": 2, "unit_price": 220.0, "gst_rate": 18.0}],
+        }, token=tok)
+        _, pay_put = self.req("PUT", f"/api/bills/{unpaid_b['id']}/payment", {
+            "payment_status": "PAID",
+            "payment_mode": "UPI",
+        }, token=tok)
+        self.assertTrue(pay_put["payment_number"].startswith("PAYIN-"))
+        _, pi_list = self.req("GET", "/api/payments-in", token=tok)
+        self.assertTrue(any(p["payment_number"] == pay_put["payment_number"] for p in pi_list["payments_in"]))
+        _, prof = self.req("GET", f"/api/bills/{unpaid_b['id']}/profit", token=tok)
+        self.assertIn("sales_amount", prof)
+        self.assertIn("cogs_amount", prof)
+        self.assertIn("margin_pct", prof)
+        _, dash2 = self.req("GET", "/api/dashboard", token=tok)
+        self.assertIn("purchases", dash2["daily_sales_series"][0])
+        self.assertIn("expenses", dash2["weekly_sales_series"][0])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -261,35 +261,91 @@ def handle_get(handler, conn: sqlite3.Connection, user: dict, path: str, qs: dic
             entry = month_buckets[ym]
             series.append({"month": ym, "label": lbl, "sales": entry["sales"], "purchases": entry["purchases"], "expenses": entry["expenses"]})
 
-        # Daily (rolling 7 days) & Weekly (rolling 4 weeks) sales series
+        # Daily (7 days) & Weekly (4 weeks) series anchored to latest activity if current 28 days are empty
         today_dt = datetime.now().date()
-        daily_rows = {
+        recent_since = (today_dt - timedelta(days=27)).strftime("%Y-%m-%d")
+        recent_cnt = conn.execute(
+            f"SELECT COUNT(*) FROM bills WHERE {active_where} AND bill_date >= ?",
+            (recent_since,),
+        ).fetchone()[0] + conn.execute(
+            "SELECT COUNT(*) FROM purchase_invoices WHERE purchase_date >= ?",
+            (recent_since,),
+        ).fetchone()[0] + conn.execute(
+            "SELECT COUNT(*) FROM expenses WHERE expense_date >= ?",
+            (recent_since,),
+        ).fetchone()[0]
+        anchor_dt = today_dt
+        if recent_cnt == 0:
+            latest_row = conn.execute(
+                f"SELECT MAX(bill_date) AS mx FROM bills WHERE {active_where} AND length(bill_date) = 10"
+            ).fetchone()
+            if latest_row and latest_row["mx"]:
+                try:
+                    anchor_dt = datetime.strptime(latest_row["mx"], "%Y-%m-%d").date()
+                except ValueError:
+                    anchor_dt = today_dt
+
+        d_start_iso = (anchor_dt - timedelta(days=6)).strftime("%Y-%m-%d")
+        d_end_iso = anchor_dt.strftime("%Y-%m-%d")
+        daily_sales = {
             r["bill_date"]: (round(float(r["tot"]), 2), int(r["cnt"]))
             for r in conn.execute(
-                f"SELECT bill_date, COALESCE(SUM(grand_total), 0) AS tot, COUNT(*) AS cnt FROM bills WHERE {active_where} AND bill_date >= ? GROUP BY bill_date",
-                ((today_dt - timedelta(days=6)).strftime("%Y-%m-%d"),),
+                f"SELECT bill_date, COALESCE(SUM(grand_total), 0) AS tot, COUNT(*) AS cnt FROM bills WHERE {active_where} AND bill_date >= ? AND bill_date <= ? GROUP BY bill_date",
+                (d_start_iso, d_end_iso),
+            ).fetchall()
+        }
+        daily_purch = {
+            r["purchase_date"]: round(float(r["tot"]), 2)
+            for r in conn.execute(
+                "SELECT purchase_date, COALESCE(SUM(grand_total), 0) AS tot FROM purchase_invoices WHERE purchase_date >= ? AND purchase_date <= ? GROUP BY purchase_date",
+                (d_start_iso, d_end_iso),
+            ).fetchall()
+        }
+        daily_exp = {
+            r["expense_date"]: round(float(r["tot"]), 2)
+            for r in conn.execute(
+                "SELECT expense_date, COALESCE(SUM(total_amount), 0) AS tot FROM expenses WHERE expense_date >= ? AND expense_date <= ? GROUP BY expense_date",
+                (d_start_iso, d_end_iso),
             ).fetchall()
         }
         daily_series = []
         for offset in range(6, -1, -1):
-            d_dt = today_dt - timedelta(days=offset)
+            d_dt = anchor_dt - timedelta(days=offset)
             d_iso = d_dt.strftime("%Y-%m-%d")
-            s_val, s_cnt = daily_rows.get(d_iso, (0.0, 0))
-            daily_series.append({"date": d_iso, "label": d_dt.strftime("%a %d"), "sales": s_val, "count": s_cnt})
+            s_val, s_cnt = daily_sales.get(d_iso, (0.0, 0))
+            daily_series.append({
+                "date": d_iso,
+                "label": d_dt.strftime("%a %d"),
+                "sales": s_val,
+                "purchases": daily_purch.get(d_iso, 0.0),
+                "expenses": daily_exp.get(d_iso, 0.0),
+                "count": s_cnt,
+            })
 
         weekly_series = []
         for w_idx in range(3, -1, -1):
-            w_end = today_dt - timedelta(days=w_idx * 7)
+            w_end = anchor_dt - timedelta(days=w_idx * 7)
             w_start = w_end - timedelta(days=6)
+            ws, we = w_start.strftime("%Y-%m-%d"), w_end.strftime("%Y-%m-%d")
             w_row = conn.execute(
                 f"SELECT COALESCE(SUM(grand_total), 0) AS tot, COUNT(*) AS cnt FROM bills WHERE {active_where} AND bill_date >= ? AND bill_date <= ?",
-                (w_start.strftime("%Y-%m-%d"), w_end.strftime("%Y-%m-%d")),
+                (ws, we),
+            ).fetchone()
+            wp_row = conn.execute(
+                "SELECT COALESCE(SUM(grand_total), 0) AS tot FROM purchase_invoices WHERE purchase_date >= ? AND purchase_date <= ?",
+                (ws, we),
+            ).fetchone()
+            we_row = conn.execute(
+                "SELECT COALESCE(SUM(total_amount), 0) AS tot FROM expenses WHERE expense_date >= ? AND expense_date <= ?",
+                (ws, we),
             ).fetchone()
             weekly_series.append({
-                "start": w_start.strftime("%Y-%m-%d"),
-                "end": w_end.strftime("%Y-%m-%d"),
-                "label": w_start.strftime("%d/%m"),
+                "start": ws,
+                "end": we,
+                "label": w_start.strftime("%d %b"),
                 "sales": round(float(w_row["tot"] or 0), 2),
+                "purchases": round(float(wp_row["tot"] or 0), 2),
+                "expenses": round(float(we_row["tot"] or 0), 2),
                 "count": int(w_row["cnt"] or 0),
             })
 

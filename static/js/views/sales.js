@@ -154,6 +154,30 @@ export function renderBillDetail() {
   const docHTML = bill.is_imported_summary && bill.invoice_details
     ? renderImportedInvoiceDocument(bill)
     : renderPrintableBillHTML(bill, state.settings, true);
+  const matchedPayments = (state.paymentsIn || []).filter((p) =>
+    (p.allocations || []).some((a) => Number(a.bill_id) === Number(bill.id)) ||
+    (p.reference_no && p.reference_no === bill.bill_number)
+  );
+  const payListHtml = matchedPayments.length
+    ? matchedPayments.map((p) => {
+        const alloc = (p.allocations || []).find((a) => Number(a.bill_id) === Number(bill.id));
+        const recAmt = alloc ? Number(alloc.amount_applied || 0) : Number(p.amount_received || 0);
+        const recDisc = alloc ? Number(alloc.discount_applied || 0) : Number(p.discount_amount || 0);
+        return `<div style="display:flex;justify-content:space-between;align-items:center;padding:6px 0;border-top:1px solid #f1f5f9;font-size:12px;">
+          <div>
+            <button class="party-invoice-link" onclick="openPaymentInDetailModal(${p.id})"><strong>${esc(p.payment_number)}</strong></button>
+            <div class="muted">${esc(formatBillDate(p.payment_date))} · ${esc(p.payment_mode || "Cash")}</div>
+          </div>
+          <div style="text-align:right;">
+            <strong>${fmtINR(recAmt)}</strong>
+            ${recDisc > 0 ? `<div class="muted">Disc ${fmtINR(recDisc)}</div>` : ""}
+          </div>
+        </div>`;
+      }).join("")
+    : Number(bill.amount_received || 0) > 0
+      ? `<div style="padding:6px 0;border-top:1px solid #f1f5f9;font-size:12px;color:#475569;">Recorded directly on invoice (${esc(bill.payment_mode || "Cash")}) — ${fmtINR(bill.amount_received)}</div>`
+      : `<div style="padding:6px 0;border-top:1px solid #f1f5f9;font-size:12px;color:#64748b;">No payments recorded yet.</div>`;
+
   return `<div class="bill-detail-page">
     <div class="bill-detail-header no-print">
       <button class="btn btn-outline" onclick="backToBills()">← Sales Invoices</button>
@@ -183,8 +207,10 @@ export function renderBillDetail() {
       <aside class="bill-payment-history no-print"><div class="bill-payment-history-head"><div><small>PAYMENT HISTORY</small><h3>${esc(bill.bill_number)}</h3></div><span class="badge ${isCancelled ? "badge-unpaid" : isDelivered ? "badge-delivered" : "badge-pending"}">${isCancelled ? "Cancelled" : isDelivered ? "Delivered" : "Pending delivery"}</span></div>
         <div class="bill-history-stat"><span>Invoice amount</span><strong>${fmtINR(bill.grand_total)}</strong></div>
         <div class="bill-history-stat"><span>Amount received</span><strong>${fmtINR(bill.amount_received || 0)}</strong></div>
+        ${Number(bill.settlement_discount || 0) > 0 ? `<div class="bill-history-stat"><span>Settlement discount</span><strong>${fmtINR(bill.settlement_discount)}</strong></div>` : ""}
         <div class="bill-history-total"><span>Balance amount</span><strong>${fmtINR(isCancelled ? 0 : billOutstandingAmount(bill))}</strong></div>
         <div class="bill-history-meta"><span>Invoice date</span><strong>${esc(formatBillDate(bill.bill_date))}</strong><span>Due date</span><strong>${esc(bill.due_date ? formatBillDate(bill.due_date) : "—")}</strong><span>Payment mode</span><strong>${esc(bill.payment_mode || "—")}</strong><span>Public view</span><strong>${bill.public_token ? `<a href="#/view/bill/${esc(bill.public_token)}">Open customer view</a>` : "—"}</strong></div>
+        <div style="margin-top:12px;"><small style="font-size:10.5px;font-weight:700;color:#64748b;letter-spacing:.04em;">RECEIPTS (${matchedPayments.length})</small>${payListHtml}</div>
         ${canEdit && !isCancelled && !isPaid ? `<button class="btn btn-primary" style="width:100%;justify-content:center;margin-top:14px;" onclick="openBillPaymentModal(${bill.id})">Record Payment</button>` : ""}
       </aside>
     </div>

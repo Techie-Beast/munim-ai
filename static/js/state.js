@@ -37,6 +37,7 @@ export const state = {
   cart: {},
   billViewId: null,
   dashChartMode: "monthly",
+  dashChartSelectedIdx: null,
   payInSearch: "",
   voucherFilter: "OPEN",
   voucherSearch: "",

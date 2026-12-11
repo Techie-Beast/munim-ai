@@ -10,7 +10,7 @@ export function getPartyRegister() {
   const normalize = (value) => String(value || "").trim().toLocaleLowerCase();
   const aliases = new Map();
   const ensure = (key, name) => {
-    if (!parties.has(key)) parties.set(key, { key, name: name || "Unnamed party", customer: null, client: null, bills: [], purchases: [] });
+    if (!parties.has(key)) parties.set(key, { key, name: name || "Unnamed party", customer: null, client: null, bills: [], purchases: [], paymentsIn: [], paymentsOut: [] });
     return parties.get(key);
   };
   const attachAlias = (party, value) => {
@@ -45,6 +45,22 @@ export function getPartyRegister() {
     party = party || aliases.get(normalize(name));
     if (!party) party = ensure(`supplier:${normalize(name)}`, name);
     party.purchases.push(purchase);
+    attachAlias(party, name);
+  });
+  (state.paymentsIn || []).forEach((pi) => {
+    const name = pi.customer_name || "Unnamed party";
+    let party = pi.customer_id ? parties.get(`customer:${pi.customer_id}`) : null;
+    party = party || aliases.get(normalize(name));
+    if (!party) party = ensure(`name:${normalize(name)}`, name);
+    party.paymentsIn.push(pi);
+    attachAlias(party, name);
+  });
+  (state.paymentsOut || []).forEach((po) => {
+    const name = po.supplier_name || "Unnamed supplier";
+    let party = po.supplier_id ? parties.get(`customer:${po.supplier_id}`) : null;
+    party = party || aliases.get(normalize(name));
+    if (!party) party = ensure(`supplier:${normalize(name)}`, name);
+    party.paymentsOut.push(po);
     attachAlias(party, name);
   });
   return [...parties.values()].map((party, index) => {
@@ -158,22 +174,76 @@ export function renderPartyWorkspace(parties, party) {
     const rows = [...itemTotals.values()].map((item) => `<tr><td><strong>${esc(item.name)}</strong><br><small class="muted">${esc(item.sku)}</small></td><td class="num">${item.sQty}</td><td class="num">${fmtINR(item.sTotal)}</td><td class="num">${item.pQty}</td><td class="num">${fmtINR(item.pTotal)}</td></tr>`).join("");
     detail = `<div class="table-wrap"><table><thead><tr><th>Item</th><th class="num">Sales Qty</th><th class="num">Sales Amt</th><th class="num">Purchase Qty</th><th class="num">Purchase Amt</th></tr></thead><tbody>${rows || `<tr><td colspan="5" class="party-empty">No item transactions for this party.</td></tr>`}</tbody></table></div>`;
   } else if (state.partyDetailTab === "ledger") {
+    const allocByBillId = new Map();
+    party.paymentsIn.forEach((pi) => {
+      (pi.allocations || []).forEach((a) => {
+        const bid = Number(a.bill_id);
+        allocByBillId.set(bid, (allocByBillId.get(bid) || 0) + Number(a.amount_applied || 0) + Number(a.discount_applied || 0));
+      });
+    });
+    const events = [];
+    party.bills.filter((b) => (b.status || "ACTIVE") !== "CANCELLED").forEach((bill) => {
+      events.push({
+        date: bill.bill_date || "",
+        sortId: Number(bill.id || 0),
+        voucher: "Sales Invoice",
+        srNo: bill.bill_number,
+        linkHtml: `<button class="party-invoice-link" onclick="openBillDetail(${bill.id})">${esc(bill.bill_number)}</button>`,
+        mode: bill.payment_mode || "—",
+        credit: Math.max(0, Number(bill.amount_received || 0) + Number(bill.settlement_discount || 0) - (allocByBillId.get(Number(bill.id)) || 0)),
+        debit: Number(bill.grand_total || 0),
+        due: bill.due_date ? formatBillDate(bill.due_date) : "—",
+      });
+    });
+    party.paymentsIn.forEach((pi) => {
+      events.push({
+        date: pi.payment_date || "",
+        sortId: 100000 + Number(pi.id || 0),
+        voucher: "Payment In",
+        srNo: pi.payment_number,
+        linkHtml: `<button class="party-invoice-link" onclick="openPaymentInDetailModal(${pi.id})">${esc(pi.payment_number)}</button>`,
+        mode: pi.payment_mode || "Cash",
+        credit: Number(pi.total_settled ?? pi.amount_received ?? 0),
+        debit: 0,
+        due: "—",
+      });
+    });
+    events.sort((a, b) => String(a.date).localeCompare(String(b.date)) || a.sortId - b.sortId);
     let runningBalance = 0;
-    const ledgerRows = party.bills.slice().sort((a, b) => String(a.bill_date).localeCompare(String(b.bill_date)) || Number(a.id) - Number(b.id)).map((bill) => {
-      runningBalance += billOutstandingAmount(bill);
-      return `<tr><td>${esc(formatBillDate(bill.bill_date))}</td><td>Sales Invoice</td><td><button class="party-invoice-link" onclick="openBillDetail(${bill.id})">${esc(bill.bill_number)}</button></td><td>${esc(bill.payment_mode || "—")}</td><td class="num">${fmtINR(Number(bill.amount_received || 0))}</td><td class="num">${fmtINR(bill.grand_total)}</td><td class="num">${fmtINR(runningBalance)}</td><td>${esc(bill.due_date ? formatBillDate(bill.due_date) : "—")}</td></tr>`;
+    const ledgerRows = events.map((ev) => {
+      runningBalance += ev.debit - ev.credit;
+      return `<tr><td>${esc(formatBillDate(ev.date))}</td><td>${esc(ev.voucher)}</td><td>${ev.linkHtml}</td><td>${esc(ev.mode)}</td><td class="num">${ev.credit > 0 ? fmtINR(ev.credit) : "—"}</td><td class="num">${ev.debit > 0 ? fmtINR(ev.debit) : "—"}</td><td class="num"><strong>${fmtINR(runningBalance)}</strong></td><td>${esc(ev.due)}</td></tr>`;
     }).reverse().join("");
-    const totalSales = party.bills.reduce((sum, bill) => sum + Number(bill.grand_total || 0), 0);
-    const totalReceived = party.bills.reduce((sum, bill) => sum + Number(bill.amount_received || 0), 0);
+    const totalSales = party.bills.filter((b) => (b.status || "ACTIVE") !== "CANCELLED").reduce((sum, bill) => sum + Number(bill.grand_total || 0), 0);
+    const totalReceived = party.bills.filter((b) => (b.status || "ACTIVE") !== "CANCELLED").reduce((sum, bill) => sum + Number(bill.amount_received || 0), 0);
     const today = new Date();
     today.setHours(0, 0, 0, 0);
-    const overdue = party.bills.filter((bill) => bill.due_date && new Date(`${bill.due_date}T00:00:00`) < today).reduce((sum, bill) => sum + billOutstandingAmount(bill), 0);
+    const overdue = party.bills.filter((bill) => (bill.status || "ACTIVE") !== "CANCELLED" && bill.due_date && new Date(`${bill.due_date}T00:00:00`) < today).reduce((sum, bill) => sum + billOutstandingAmount(bill), 0);
     detail = `<div class="party-ledger-summary-grid"><div><span>Total Receivable</span><strong>${fmtINR(party.outstanding)}</strong></div><div><span>Overdue</span><strong>${fmtINR(overdue)}</strong></div><div><span>Total Sales</span><strong>${fmtINR(totalSales)}</strong></div><div><span>Total Received</span><strong>${fmtINR(totalReceived)}</strong></div></div><div class="party-report-toolbar"><span>Transactions · all dates</span><div><button class="btn btn-sm btn-outline" onclick="window.print()">Print PDF</button></div></div><div class="table-wrap"><table><thead><tr><th>Date</th><th>Voucher</th><th>Sr No</th><th>Payment Mode</th><th class="num">Credit</th><th class="num">Debit</th><th class="num">Balance</th><th>Due Date</th></tr></thead><tbody>${ledgerRows || `<tr><td colspan="8" class="party-empty">No ledger entries yet.</td></tr>`}</tbody></table></div>`;
   } else {
-    const sortedBills = party.bills.slice().sort((a, b) => String(b.bill_date).localeCompare(String(a.bill_date)) || Number(b.id) - Number(a.id));
-    const billRows = sortedBills.map((bill) => `<tr><td>${esc(formatBillDate(bill.bill_date))}</td><td>Sales Invoice</td><td><button class="party-invoice-link" onclick="openBillDetail(${bill.id})">${esc(bill.bill_number)}</button></td><td><span class="badge ${bill.payment_status === "PAID" ? "badge-paid" : bill.payment_status === "PARTIAL" ? "badge-partial" : "badge-unpaid"}">${bill.payment_status === "PARTIAL" ? "Partially Paid" : bill.payment_status}</span></td><td class="num">${fmtINR(bill.grand_total)}</td><td class="num">${fmtINR(billOutstandingAmount(bill))}</td></tr>`).join("");
-    const purchaseRows = party.purchases.map((p) => `<tr><td>${esc(formatBillDate(p.purchase_date))}</td><td>Purchase Invoice</td><td><button class="party-invoice-link" onclick="openEditPurchaseModal(${p.id})">${esc(p.purchase_number)}</button></td><td><span class="badge ${p.payment_status === "PAID" ? "badge-paid" : p.payment_status === "PARTIAL" ? "badge-partial" : "badge-unpaid"}">${esc(p.payment_status)}</span></td><td class="num">${fmtINR(p.grand_total)}</td><td class="num">${fmtINR(purchaseOutstanding(p))}</td></tr>`).join("");
-    detail = `<div class="table-wrap"><table><thead><tr><th>Date</th><th>Type</th><th>Number</th><th>Status</th><th class="num">Amount</th><th class="num">Balance</th></tr></thead><tbody>${billRows}${purchaseRows}${!billRows && !purchaseRows ? `<tr><td colspan="6" class="party-empty">No transactions for this party yet.</td></tr>` : ""}</tbody></table></div>`;
+    const allTx = [
+      ...party.bills.map((bill) => ({
+        date: bill.bill_date || "",
+        idOrder: Number(bill.id || 0),
+        html: `<tr><td>${esc(formatBillDate(bill.bill_date))}</td><td>Sales Invoice</td><td><button class="party-invoice-link" onclick="openBillDetail(${bill.id})">${esc(bill.bill_number)}</button></td><td><span class="badge ${bill.payment_status === "PAID" ? "badge-paid" : bill.payment_status === "PARTIAL" ? "badge-partial" : "badge-unpaid"}">${bill.payment_status === "PARTIAL" ? "Partially Paid" : bill.payment_status}</span></td><td class="num">${fmtINR(bill.grand_total)}</td><td class="num">${fmtINR(billOutstandingAmount(bill))}</td></tr>`,
+      })),
+      ...party.paymentsIn.map((pi) => ({
+        date: pi.payment_date || "",
+        idOrder: 100000 + Number(pi.id || 0),
+        html: `<tr><td>${esc(formatBillDate(pi.payment_date))}</td><td>Payment In</td><td><button class="party-invoice-link" onclick="openPaymentInDetailModal(${pi.id})">${esc(pi.payment_number)}</button></td><td><span class="badge badge-paid">${esc(pi.payment_mode || "Cash")}</span></td><td class="num">${fmtINR(pi.amount_received)}</td><td class="num">${pi.discount_amount > 0 ? `Disc ${fmtINR(pi.discount_amount)}` : "Settled"}</td></tr>`,
+      })),
+      ...party.purchases.map((p) => ({
+        date: p.purchase_date || "",
+        idOrder: 200000 + Number(p.id || 0),
+        html: `<tr><td>${esc(formatBillDate(p.purchase_date))}</td><td>Purchase Invoice</td><td><button class="party-invoice-link" onclick="openEditPurchaseModal(${p.id})">${esc(p.purchase_number)}</button></td><td><span class="badge ${p.payment_status === "PAID" ? "badge-paid" : p.payment_status === "PARTIAL" ? "badge-partial" : "badge-unpaid"}">${esc(p.payment_status)}</span></td><td class="num">${fmtINR(p.grand_total)}</td><td class="num">${fmtINR(purchaseOutstanding(p))}</td></tr>`,
+      })),
+      ...party.paymentsOut.map((po) => ({
+        date: po.payment_date || "",
+        idOrder: 300000 + Number(po.id || 0),
+        html: `<tr><td>${esc(formatBillDate(po.payment_date))}</td><td>Payment Out</td><td><strong>${esc(po.payment_number)}</strong></td><td><span class="badge badge-sent">${esc(po.payment_mode || "Bank")}</span></td><td class="num">${fmtINR(po.amount)}</td><td class="num">Paid</td></tr>`,
+      })),
+    ].sort((a, b) => String(b.date).localeCompare(String(a.date)) || b.idOrder - a.idOrder);
+    detail = `<div class="table-wrap"><table><thead><tr><th>Date</th><th>Type</th><th>Number</th><th>Status</th><th class="num">Amount</th><th class="num">Balance / Note</th></tr></thead><tbody>${allTx.map((x) => x.html).join("") || `<tr><td colspan="6" class="party-empty">No transactions for this party yet.</td></tr>`}</tbody></table></div>`;
   }
   return `<div class="party-workspace">
     <aside class="party-workspace-list"><div class="party-workspace-list-head"><button class="btn btn-sm btn-outline" onclick="state.partySelectedKey='';renderApp()">← All Parties</button><input type="search" placeholder="Search parties" value="${esc(state.partySearch)}" oninput="state.partySearch=this.value;renderApp()" /></div><div class="party-workspace-list-scroll">${listRows || `<div class="party-empty">No parties match this search.</div>`}</div></aside>
@@ -247,7 +317,9 @@ export function renderSharedLedger() {
     </button>`).join("");
   const txRows = party ? [
     ...party.bills.map((b) => ({ dt: b.bill_date, kind: "Sales Invoice", num: b.bill_number, amt: b.grand_total, st: b.payment_status })),
+    ...party.paymentsIn.map((pi) => ({ dt: pi.payment_date, kind: "Payment In", num: pi.payment_number, amt: pi.amount_received, st: pi.payment_mode || "Cash" })),
     ...party.purchases.map((p) => ({ dt: p.purchase_date, kind: "Purchase Invoice", num: p.purchase_number, amt: p.grand_total, st: p.payment_status })),
+    ...party.paymentsOut.map((po) => ({ dt: po.payment_date, kind: "Payment Out", num: po.payment_number, amt: po.amount, st: po.payment_mode || "Bank" })),
   ].sort((a, b) => String(b.dt).localeCompare(String(a.dt))) : [];
   return `
     <div class="topbar">

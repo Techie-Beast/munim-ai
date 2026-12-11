@@ -162,6 +162,43 @@ def _resolve_split_payments(body: dict, grand: float) -> tuple[float, str, str]:
     return capped, (body.get("payment_mode") or "Cash"), ""
 
 
+def _record_payment_in_for_bill(
+    conn: sqlite3.Connection,
+    bill_id: int,
+    bill_number: str,
+    payment_date: str,
+    customer_id: int | None,
+    customer_name: str,
+    customer_phone: str,
+    amount_delta: float,
+    discount_delta: float,
+    payment_mode: str,
+    note: str = "",
+) -> tuple[int | None, str]:
+    amt = round(max(0.0, float(amount_delta or 0)), 2)
+    disc = round(max(0.0, float(discount_delta or 0)), 2)
+    if amt <= 0 and disc <= 0:
+        return None, ""
+    pay_num = next_serial(conn, "payin_seq", "PAYIN")
+    now = now_iso()
+    tot_settled = round(amt + disc, 2)
+    mode = (payment_mode or "Cash").strip() or "Cash"
+    cur = conn.execute(
+        """INSERT INTO payments_in(
+               payment_number, customer_id, customer_name, customer_phone, payment_date,
+               amount_received, discount_amount, total_settled, payment_mode, reference_no, notes, created_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+        (pay_num, customer_id, customer_name, customer_phone or "", payment_date or today_str(), amt, disc, tot_settled, mode, bill_number, note or f"Payment against {bill_number}", now),
+    )
+    pid = cur.lastrowid
+    conn.execute(
+        """INSERT INTO payment_in_allocations(payment_in_id, bill_id, bill_number, amount_applied, discount_applied, created_at)
+           VALUES (?, ?, ?, ?, ?, ?)""",
+        (pid, bill_id, bill_number, amt, disc, now),
+    )
+    return pid, pay_num
+
+
 def create_bill_in_tx(conn: sqlite3.Connection, body: dict) -> tuple[int, str, str]:
     bill_type = resolve_bill_type(body)
     items = body.get("items") or []
@@ -309,6 +346,12 @@ def create_bill_in_tx(conn: sqlite3.Connection, body: dict) -> tuple[int, str, s
             """INSERT INTO bill_items(bill_id, product_id, sku, item_name, hsn_code, unit, qty, unit_price, discount_pct, discount_amount, gst_rate, gst_amount, line_total)
                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (bid, it["product_id"], it["sku"], it["item_name"], it["hsn_code"], it["unit"], it["qty"], it["unit_price"], it["discount_pct"], it["discount_amount"], it["gst_rate"], it["gst_amount"], it["line_total"]),
+        )
+    if amount_received > 0:
+        _record_payment_in_for_bill(
+            conn, bid, bill_num, bill_date, body.get("customer_id"), cname,
+            body.get("customer_phone") or "", amount_received, 0.0, pay_mode,
+            f"Payment received on invoice {bill_num}",
         )
     return bid, bill_num, pub_tok
 
@@ -472,6 +515,10 @@ def handle_get(handler, conn: sqlite3.Connection, user: dict, path: str, qs: dic
                 ).fetchone()
                 if prow:
                     unit_cost = float(prow["unit_price"] or 0)
+                if unit_cost <= 0:
+                    prod_row = conn.execute("SELECT purchase_price FROM products WHERE id = ?", (int(it["product_id"]),)).fetchone()
+                    if prod_row:
+                        unit_cost = float(prod_row["purchase_price"] or 0)
             if unit_cost <= 0 and it.get("item_name"):
                 prow = conn.execute(
                     "SELECT unit_price FROM purchase_items WHERE LOWER(item_name) = LOWER(?) ORDER BY id DESC LIMIT 1",
@@ -479,20 +526,33 @@ def handle_get(handler, conn: sqlite3.Connection, user: dict, path: str, qs: dic
                 ).fetchone()
                 if prow:
                     unit_cost = float(prow["unit_price"] or 0)
-            line_cost = round(int(it["qty"] or 0) * unit_cost, 2)
+            qty = int(it["qty"] or 0)
+            line_sales = round(float(it.get("line_total") or (qty * float(it.get("unit_price") or 0))), 2)
+            line_cost = round(qty * unit_cost, 2)
+            line_profit = round(line_sales - line_cost, 2)
             total_cost = round(total_cost + line_cost, 2)
             cost_rows.append({
                 "item_name": it["item_name"],
-                "qty": it["qty"],
+                "qty": qty,
                 "purchase_price": round(unit_cost, 2),
                 "total_cost": line_cost,
+                "line_sales": line_sales,
+                "line_cogs": line_cost,
+                "line_profit": line_profit,
             })
-        sales_excl_addn = round(max(0.0, float(bill["grand_total"] or 0) - float(bill.get("additional_charges") or 0) - float(bill.get("delivery_cost") or 0) - float(bill.get("label_printing_cost") or 0)), 2)
+        sales_amount = round(float(bill["grand_total"] or 0), 2)
+        operating_costs = round(float(bill.get("delivery_cost") or 0) + float(bill.get("label_printing_cost") or 0), 2)
         tax_payable = round(float(bill.get("gst_total") or 0), 2)
-        net_profit = round(sales_excl_addn - total_cost - tax_payable, 2)
+        sales_excl_addn = round(max(0.0, sales_amount - float(bill.get("additional_charges") or 0) - operating_costs), 2)
+        net_profit = round(sales_amount - total_cost - operating_costs - tax_payable, 2)
+        margin_pct = round((net_profit / sales_amount) * 100.0, 1) if sales_amount > 0 else 0.0
         handler.send_json({
             "bill_id": bid,
             "bill_number": bill["bill_number"],
+            "sales_amount": sales_amount,
+            "cogs_amount": total_cost,
+            "operating_costs": operating_costs,
+            "margin_pct": margin_pct,
             "sales_excl_addn_charges": sales_excl_addn,
             "total_cost": total_cost,
             "tax_payable": tax_payable,
@@ -798,7 +858,10 @@ def handle_put(handler, conn: sqlite3.Connection, user: dict, path: str, body: d
         if not authorize(handler, user, "sales"):
             return True
         bid = int(path.split("/")[3])
-        bill = conn.execute("SELECT grand_total, amount_received, settlement_discount, previous_balance, status FROM bills WHERE id = ?", (bid,)).fetchone()
+        bill = conn.execute(
+            "SELECT bill_number, customer_id, customer_name, customer_phone, grand_total, amount_received, settlement_discount, previous_balance, status FROM bills WHERE id = ?",
+            (bid,),
+        ).fetchone()
         if not bill:
             handler.send_json({"error": "Invoice not found"}, 404)
             return True
@@ -806,70 +869,39 @@ def handle_put(handler, conn: sqlite3.Connection, user: dict, path: str, body: d
             handler.send_json({"error": "Cannot record payment on a cancelled invoice"}, 400)
             return True
         grand = float(bill["grand_total"] or 0)
-        disc = max(0.0, round(float(body.get("discount_amount") if body.get("discount_amount") is not None else (bill["settlement_discount"] or 0)), 2))
+        prev_received = float(bill["amount_received"] or 0)
+        prev_disc = float(bill["settlement_discount"] or 0)
+        disc = max(0.0, round(float(body.get("discount_amount") if body.get("discount_amount") is not None else prev_disc), 2))
         status = body.get("payment_status") or "PAID"
         if body.get("amount_received") is not None:
             received = min(max(0.0, grand - disc), max(0.0, round(float(body.get("amount_received") or 0), 2)))
         elif status == "PAID":
             received = max(0.0, round(grand - disc, 2))
         else:
-            received = float(bill["amount_received"] or 0)
+            received = prev_received
         settled_tot = received + disc
         status = "PAID" if settled_tot >= grand - 0.01 and grand > 0 else "PARTIAL" if settled_tot > 0 else "UNPAID"
-        conn.execute(
-            "UPDATE bills SET payment_status = ?, amount_received = ?, settlement_discount = ?, total_balance = previous_balance + MAX(0, grand_total - ? - ?), payment_mode = ? WHERE id = ?",
-            (status, received, disc, received, disc, body.get("payment_mode") or "Cash", bid),
-        )
-        handler.send_json({"ok": True, "payment_status": status, "amount_received": round(received, 2), "settlement_discount": disc})
-        return True
-
-    if path.startswith("/api/bills/") and path.endswith("/profit") and len(path.strip("/").split("/")) == 4:
-        if not authorize(handler, user, "view_sales", "reports"):
+        delta_rec = round(max(0.0, received - prev_received), 2)
+        delta_disc = round(max(0.0, disc - prev_disc), 2)
+        mode = (body.get("payment_mode") or "Cash").strip() or "Cash"
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            conn.execute(
+                "UPDATE bills SET payment_status = ?, amount_received = ?, settlement_discount = ?, total_balance = previous_balance + MAX(0, grand_total - ? - ?), payment_mode = ? WHERE id = ?",
+                (status, received, disc, received, disc, mode, bid),
+            )
+            pay_id, pay_num = _record_payment_in_for_bill(
+                conn, bid, bill["bill_number"], body.get("payment_date") or today_str(),
+                bill["customer_id"], bill["customer_name"], bill["customer_phone"] or "",
+                delta_rec, delta_disc, mode, body.get("notes") or f"Payment against {bill['bill_number']}",
+            )
+            conn.execute("COMMIT")
+        except Exception as ex:
+            if conn.in_transaction:
+                conn.execute("ROLLBACK")
+            handler.send_json({"error": str(ex)}, 400)
             return True
-        bid = int(path.split("/")[3])
-        bill = row_to_dict(conn.execute("SELECT * FROM bills WHERE id = ?", (bid,)).fetchone())
-        if not bill:
-            handler.send_json({"error": "Invoice not found"}, 404)
-            return True
-        items = rows_to_list(conn.execute("SELECT * FROM bill_items WHERE bill_id = ? ORDER BY id", (bid,)).fetchall())
-        cost_rows = []
-        total_cost = 0.0
-        for it in items:
-            unit_cost = 0.0
-            if it.get("product_id"):
-                prow = conn.execute(
-                    "SELECT unit_price FROM purchase_items WHERE product_id = ? ORDER BY id DESC LIMIT 1",
-                    (int(it["product_id"]),),
-                ).fetchone()
-                if prow:
-                    unit_cost = float(prow["unit_price"] or 0)
-            if unit_cost <= 0 and it.get("item_name"):
-                prow = conn.execute(
-                    "SELECT unit_price FROM purchase_items WHERE LOWER(item_name) = LOWER(?) ORDER BY id DESC LIMIT 1",
-                    (it["item_name"],),
-                ).fetchone()
-                if prow:
-                    unit_cost = float(prow["unit_price"] or 0)
-            line_cost = round(int(it["qty"] or 0) * unit_cost, 2)
-            total_cost = round(total_cost + line_cost, 2)
-            cost_rows.append({
-                "item_name": it["item_name"],
-                "qty": it["qty"],
-                "purchase_price": round(unit_cost, 2),
-                "total_cost": line_cost,
-            })
-        sales_excl_addn = round(max(0.0, float(bill["grand_total"] or 0) - float(bill.get("additional_charges") or 0) - float(bill.get("delivery_cost") or 0) - float(bill.get("label_printing_cost") or 0)), 2)
-        tax_payable = round(float(bill.get("gst_total") or 0), 2)
-        net_profit = round(sales_excl_addn - total_cost - tax_payable, 2)
-        handler.send_json({
-            "bill_id": bid,
-            "bill_number": bill["bill_number"],
-            "sales_excl_addn_charges": sales_excl_addn,
-            "total_cost": total_cost,
-            "tax_payable": tax_payable,
-            "net_profit": net_profit,
-            "items": cost_rows,
-        })
+        handler.send_json({"ok": True, "payment_status": status, "amount_received": round(received, 2), "settlement_discount": disc, "payment_in_id": pay_id, "payment_number": pay_num})
         return True
 
     if path.startswith("/api/bills/") and len(path.strip("/").split("/")) == 3:

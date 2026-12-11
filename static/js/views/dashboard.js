@@ -20,9 +20,14 @@ function fmtShortINR(val) {
   return `₹${Math.round(n)}`;
 }
 
-function renderSalesPurchasesChart(series, hidden) {
+export function selectDashChartBar(idx) {
+  state.dashChartSelectedIdx = Number(idx);
+  triggerRender();
+}
+
+function renderSalesPurchasesChart(series, hidden, modeLabel) {
   if (!series || !series.length) {
-    return `<div class="chart-empty">Create sales or purchase invoices to see monthly trends.</div>`;
+    return `<div class="chart-empty">Create sales or purchase invoices to see ${esc(modeLabel)} trends.</div>`;
   }
   const w = 480;
   const h = 210;
@@ -33,6 +38,10 @@ function renderSalesPurchasesChart(series, hidden) {
   const plotW = w - padL - padR;
   const plotH = h - padT - padB;
   const maxVal = Math.max(100, ...series.flatMap((s) => [Number(s.sales || 0), Number(s.purchases || 0) + Number(s.expenses || 0)]));
+  const selIdx = state.dashChartSelectedIdx != null && series[state.dashChartSelectedIdx]
+    ? Number(state.dashChartSelectedIdx)
+    : series.length - 1;
+  const activeItem = series[selIdx];
 
   const gridLines = [0, 0.5, 1].map((frac) => {
     const y = padT + plotH * (1 - frac);
@@ -46,6 +55,8 @@ function renderSalesPurchasesChart(series, hidden) {
   const barW = Math.min(24, Math.max(10, groupW * 0.28));
   const bars = series.map((item, idx) => {
     const cx = padL + groupW * idx + groupW / 2;
+    const gx = padL + groupW * idx;
+    const isSel = idx === selIdx;
     const salesVal = Number(item.sales || 0);
     const outVal = Number(item.purchases || 0) + Number(item.expenses || 0);
     const salesH = (salesVal / maxVal) * plotH;
@@ -53,18 +64,28 @@ function renderSalesPurchasesChart(series, hidden) {
     const salesY = padT + plotH - salesH;
     const outY = padT + plotH - outH;
     return `
-      <g>
-        <rect x="${(cx - barW - 2).toFixed(1)}" y="${salesY.toFixed(1)}" width="${barW.toFixed(1)}" height="${Math.max(2, salesH).toFixed(1)}" rx="4" fill="#4f46e5">
+      <g style="cursor:pointer;" onclick="selectDashChartBar(${idx})">
+        <rect x="${gx.toFixed(1)}" y="${padT}" width="${groupW.toFixed(1)}" height="${plotH}" rx="6" fill="${isSel ? "#eef2ff" : "transparent"}" />
+        <rect x="${(cx - barW - 2).toFixed(1)}" y="${salesY.toFixed(1)}" width="${barW.toFixed(1)}" height="${Math.max(3, salesH).toFixed(1)}" rx="4" fill="${isSel ? "#3730a3" : "#4f46e5"}">
           <title>${esc(item.label)} Sales: ${fmtINR(salesVal)}</title>
         </rect>
-        <rect x="${(cx + 2).toFixed(1)}" y="${outY.toFixed(1)}" width="${barW.toFixed(1)}" height="${Math.max(2, outH).toFixed(1)}" rx="4" fill="#f97316">
+        <rect x="${(cx + 2).toFixed(1)}" y="${outY.toFixed(1)}" width="${barW.toFixed(1)}" height="${Math.max(3, outH).toFixed(1)}" rx="4" fill="${isSel ? "#c2410c" : "#f97316"}">
           <title>${esc(item.label)} Purchases + Expenses: ${fmtINR(outVal)}</title>
         </rect>
-        <text x="${cx.toFixed(1)}" y="${h - 10}" text-anchor="middle" font-size="11" fill="#475569">${esc(item.label)}</text>
+        <text x="${cx.toFixed(1)}" y="${h - 10}" text-anchor="middle" font-size="11" font-weight="${isSel ? "700" : "400"}" fill="${isSel ? "#1e1b4b" : "#475569"}">${esc(item.label)}</text>
       </g>`;
   }).join("");
 
+  const actOut = Number(activeItem.purchases || 0) + Number(activeItem.expenses || 0);
+  const subTxt = activeItem.start && activeItem.end
+    ? `${activeItem.start} → ${activeItem.end}`
+    : (activeItem.date || activeItem.month || activeItem.label);
+
   return `
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;padding:6px 10px;border-radius:7px;background:#f8fafc;border:1px solid #e2e8f0;margin-bottom:8px;font-size:12px;">
+      <span><strong>${esc(subTxt)}</strong></span>
+      <span>Sales: <strong style="color:#4338ca;">${maskINR(activeItem.sales || 0, hidden)}</strong> · Purchases &amp; Exp: <strong style="color:#ea580c;">${maskINR(actOut, hidden)}</strong></span>
+    </div>
     <svg viewBox="0 0 ${w} ${h}" class="dash-svg" role="img" aria-label="Sales versus Purchases and Expenses bar chart">
       ${gridLines}
       <line x1="${padL}" y1="${padT + plotH}" x2="${w - padR}" y2="${padT + plotH}" stroke="#cbd5e1" />
@@ -73,6 +94,7 @@ function renderSalesPurchasesChart(series, hidden) {
     <div class="chart-legend">
       <span><i class="legend-dot" style="background:#4f46e5;"></i> Sales</span>
       <span><i class="legend-dot" style="background:#f97316;"></i> Purchases &amp; Expenses</span>
+      <span class="muted" style="margin-left:auto;font-size:11px;">Tap any bar for details</span>
     </div>`;
 }
 
@@ -95,11 +117,11 @@ function renderCollectionDonut(collected, toCollect, paidCount, partialCount, un
         <text x="70" y="83" text-anchor="middle" font-size="10.5" fill="#64748b">Collected</text>
       </svg>
       <div class="donut-stats">
-        <div class="donut-stat-row">
+        <div class="donut-stat-row" style="cursor:pointer;" onclick="${hasPerm("view_sales") ? `state.billPaymentFilter='PAID';switchTab('bills')` : ""}">
           <span><i class="legend-dot" style="background:#16a34a;"></i> Collected (${paidCount} paid${partialCount ? `, ${partialCount} partial` : ""})</span>
           <strong>${maskINR(collected, hidden)}</strong>
         </div>
-        <div class="donut-stat-row">
+        <div class="donut-stat-row" style="cursor:pointer;" onclick="${hasPerm("view_sales") ? `state.billPaymentFilter='UNPAID';switchTab('bills')` : ""}">
           <span><i class="legend-dot" style="background:#ea580c;"></i> Pending To Collect (${pendingPct}% • ${unpaidCount + partialCount} bills)</span>
           <strong>${maskINR(toCollect, hidden)}</strong>
         </div>
@@ -158,10 +180,15 @@ export function renderDashboard() {
       ? (d.weekly_sales_series || [])
       : (d.sales_vs_purchases_series || []);
 
-  const lowItems = d.low_stock_items || [];
+  const lowItems = (d.low_stock_items && d.low_stock_items.length)
+    ? d.low_stock_items
+    : (state.products || []).filter((p) => p.item_type !== "SERVICE" && Number(p.available_qty ?? (p.stock_qty - p.reserved_qty)) <= Number(p.low_stock_threshold ?? 10));
   const lowHTML = lowItems.length
-    ? lowItems.slice(0, 6).map((p) => `<div style="display:flex;justify-content:space-between;padding:6px 0;border-bottom:1px solid #f1f5f9;font-size:12.5px;"><span><strong>${esc(p.sku)}</strong> — ${esc(p.name)}</span><span class="badge badge-low">${p.available_qty} left</span></div>`).join("")
-    : `<p style="color:#64748b;font-size:12.5px;margin:0;">All SKUs are well stocked.</p>`;
+    ? lowItems.slice(0, 7).map((p) => `<button type="button" class="party-list-row" style="width:100%;border-radius:7px;margin-bottom:4px;border:1px solid #f1f5f9;" onclick="${hasPerm("inventory") ? `state.inventorySelectedId=${p.id};state.inventoryDetailTab='stock';state.inventoryLowStockOnly=true;switchTab('inventory')` : `toast('Ask Inventory Manager to restock')`}">
+        <span><strong>${esc(p.sku)}</strong> — ${esc(p.name)}</span>
+        <span class="badge badge-low">${p.available_qty ?? (Number(p.stock_qty || 0) - Number(p.reserved_qty || 0))} left →</span>
+      </button>`).join("")
+    : `<p style="color:#15803d;font-size:12.5px;margin:0;padding:8px 0;">All SKUs are well stocked.</p>`;
 
   const aiCard = aiEnabled
     ? `<div class="promo-card">
@@ -249,12 +276,12 @@ export function renderDashboard() {
         <div class="card-header">
           <h3>Sales vs. Purchases &amp; Expenses</h3>
           <span class="tax-mode-pill">
-            <button type="button" class="${chartMode === "daily" ? "active" : ""}" onclick="state.dashChartMode='daily';triggerRender()">Daily</button>
-            <button type="button" class="${chartMode === "weekly" ? "active" : ""}" onclick="state.dashChartMode='weekly';triggerRender()">Weekly</button>
-            <button type="button" class="${chartMode === "monthly" ? "active" : ""}" onclick="state.dashChartMode='monthly';triggerRender()">Monthly</button>
+            <button type="button" class="${chartMode === "daily" ? "active" : ""}" onclick="state.dashChartMode='daily';state.dashChartSelectedIdx=null;triggerRender()">Daily</button>
+            <button type="button" class="${chartMode === "weekly" ? "active" : ""}" onclick="state.dashChartMode='weekly';state.dashChartSelectedIdx=null;triggerRender()">Weekly</button>
+            <button type="button" class="${chartMode === "monthly" ? "active" : ""}" onclick="state.dashChartMode='monthly';state.dashChartSelectedIdx=null;triggerRender()">Monthly</button>
           </span>
         </div>
-        ${renderSalesPurchasesChart(activeSeries, hidden)}
+        ${renderSalesPurchasesChart(activeSeries, hidden, chartMode)}
       </div>
       <div class="card" style="margin-bottom:0;">
         <div class="card-header">
@@ -280,22 +307,14 @@ export function renderDashboard() {
       </div>
 
       <div class="card" style="margin-bottom:0;">
-        <div class="card-header"><h3>Quick Create &amp; Low Stock (${lowItems.length})</h3></div>
-        <div class="quick-box">
-          <div style="font-weight:700;margin-bottom:6px;">Quick Actions</div>
-          <div style="font-size:12px;color:#64748b;margin-bottom:12px;">Create GST/Non-GST bills with +7 days due date &amp; Billeez public links</div>
-          <div style="display:flex;gap:6px;justify-content:center;flex-wrap:wrap;">
-            ${hasPerm("sales") ? `<button class="btn btn-sm btn-primary" onclick="createInvoiceDirect()">+ Sales Invoice</button>` : ""}
-            ${hasPerm("sales") ? `<button class="btn btn-sm btn-outline" onclick="openCreatePaymentInModal()">+ Payment In</button>` : ""}
-            ${hasPerm("purchases") ? `<button class="btn btn-sm btn-outline" onclick="openCreatePurchaseModal()">+ Purchase</button>` : ""}
-            ${hasPerm("expenses") ? `<button class="btn btn-sm btn-outline" onclick="openExpenseModal()">+ Expense</button>` : ""}
-            ${hasPerm("sales") ? `<button class="btn btn-sm btn-outline" onclick="openCreateQuoteModal()">+ Quote</button>` : ""}
-          </div>
+        <div class="card-header">
+          <h3>Low Stock Alerts (${lowItems.length})</h3>
+          ${hasPerm("inventory") ? `<button class="btn btn-sm btn-outline" onclick="state.inventoryLowStockOnly=true;state.inventorySelectedId=null;switchTab('inventory')">Manage Stock →</button>` : ""}
         </div>
-        <div style="margin-top:14px;">
-          <div style="font-size:12.5px;font-weight:700;margin-bottom:6px;">Low Stock Alerts (${lowItems.length})</div>
+        <div>
           ${lowHTML}
         </div>
+        ${lowItems.length > 7 && hasPerm("inventory") ? `<button type="button" class="btn btn-sm btn-outline" style="width:100%;justify-content:center;margin-top:8px;" onclick="state.inventoryLowStockOnly=true;state.inventorySelectedId=null;switchTab('inventory')">View all ${lowItems.length} low-stock SKUs in Inventory →</button>` : ""}
       </div>
     </div>`;
 }
