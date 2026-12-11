@@ -83,7 +83,7 @@ export function renderExpenses() {
     </div>`;
 }
 
-function renderExpenseItemRows() {
+export function renderExpenseItemRows() {
   const wrap = document.getElementById("ex-items-wrap");
   if (!wrap) return;
   const withGst = Boolean(document.getElementById("ex-with-gst")?.checked);

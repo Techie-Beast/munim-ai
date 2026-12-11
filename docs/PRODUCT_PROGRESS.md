@@ -1,6 +1,6 @@
 # Billeez product replication progress
 
-Updated: 2026-12-10 (Asia/Kolkata)
+Updated: 2026-12-11 (Asia/Kolkata)
 
 ## Working agreement
 
@@ -179,7 +179,7 @@ See [`IMPLEMENTATION_PLAN.md`](./IMPLEMENTATION_PLAN.md), [`AI_HANDOFF.md`](./AI
 - **Parties & SharedLedger:** Multi-tab Party composer (`Opening Balance`, `Credit Period/Limit`, `PAN`, `Bank Account` match check), `Party Category` filter, Purchase+Sales `Item Wise Report`, and read-only `SharedLedger`.
 - **Items / Inventory:** `Stock Value`, `Low Stock` toggle, `Expiring (30d)` KPIs; `Product`/`Service` tabs with Alternative Unit conversion, With/Without Tax, Purchase Price & Batching; Item Split Workspace (`Item Details`, `Stock Details`, `Party Wise Report`); `Adjust Stock` modal with live calculation preview.
 - **Purchases Suite (`routes_purchases.py`, `routes_purchase_vouchers.py`):** `Before/After Tax` discount, Batch/Disc %/Round Off on Purchase Invoices; party-locked FIFO `Payment Out` + reversal; linked `Purchase Return` (stock deduct & restore on delete), `Debit Note`, and `Purchase Order` (`+30d` `Valid Till` + `Convert to Purchase`) with public Billeez print links (`#/view/pvoucher/<token>`).
-- **Expenses:** `Expense With GST` toggle, itemized rows, `Place of Supply`, `ITC Applicable` (`ELIGIBLE`/`INELIGIBLE`/`INELIGIBLE_OTHERS`), and Edit support. Verified `3/3` unit tests & `MIGRATION_3B_OK 29` tables (`billeez-shell-v5`).
+- **Expenses & Cross-Device UI Audit (`billeez-shell-v7`):** `Expense With GST` toggle, itemized rows, `Place of Supply`, `ITC Applicable` (`ELIGIBLE`/`INELIGIBLE`/`INELIGIBLE_OTHERS`), and Edit support. Synced invoice `Record Payment` receipts into `Payment In`, Invoice Detail, and Party Ledger; added interactive Dashboard `Daily`/`Weekly`/`Monthly` chart switching + Low Stock deep links; resolved inline JS `ReferenceError`s (`triggerRender`, `renderExpenseItemRows`); and verified responsive layouts across Desktop (`1440x900`), Tablet (`768x1024`), and Mobile (`390x844`) with 0 console errors.
 
 ### Historical myBillBook migration (2026-12-09)
 

@@ -1,5 +1,5 @@
 /* Application shell, routing, auth, shortcuts, offline PWA & sync bindings */
-import { api, closeModal, copyLink, esc, hasPerm, openModal, registerAppHooks, state, toast } from "./state.js";
+import { api, closeModal, copyLink, esc, hasPerm, openModal, registerAppHooks, state, toast, triggerLoadAll, triggerRender } from "./state.js";
 import { renderPrintableBillHTML, renderPrintableQuoteHTML, renderPrintableSalesVoucherHTML } from "./print.js";
 import { refreshDashboard, renderDashboard, selectDashChartBar, toggleOverviewPrivacy } from "./views/dashboard.js";
 import * as sales from "./views/sales.js";
@@ -555,6 +555,8 @@ Object.assign(window, {
   copyLink,
   init,
   renderApp,
+  triggerRender,
+  triggerLoadAll,
   toggleLoginPasswordVisibility,
   handleLogin,
   logout,

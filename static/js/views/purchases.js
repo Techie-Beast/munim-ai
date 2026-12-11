@@ -337,20 +337,20 @@ export function renderPurchaseEditor() {
   const itemRows = draftPurchaseItems.map((it, idx) => {
     const net = Number(it.qty || 0) * Number(it.unit_price || 0) * (1 - Number(it.discount_pct || 0) / 100);
     const lineTotal = net * (1 + Number(it.gst_rate || 0) / 100);
-    return `<tr>
-      <td>${idx + 1}</td>
-      <td>
+    return `<tr class="invoice-item-row-card">
+      <td data-label="No.">${idx + 1}</td>
+      <td data-label="Item">
         <select onchange="updatePurchaseItemField(${idx}, 'product_id', this.value)" style="margin-bottom:4px;">${prodOpts(it.product_id)}</select>
         <input placeholder="Item name *" value="${esc(it.item_name)}" oninput="updatePurchaseItemField(${idx}, 'item_name', this.value)" />
       </td>
-      <td><input value="${esc(it.hsn_code || "")}" placeholder="HSN" style="width:82px;" oninput="updatePurchaseItemField(${idx}, 'hsn_code', this.value)" /></td>
-      <td><input value="${esc(it.batch_no || "")}" placeholder="Batch" style="width:76px;" oninput="updatePurchaseItemField(${idx}, 'batch_no', this.value)" /></td>
-      <td><input type="number" min="1" value="${Number(it.qty || 1)}" style="width:66px;" oninput="updatePurchaseItemField(${idx}, 'qty', this.value)" /></td>
-      <td><input type="number" min="0" step="0.01" value="${Number(it.unit_price || 0)}" style="width:88px;" oninput="updatePurchaseItemField(${idx}, 'unit_price', this.value)" /></td>
-      <td><input type="number" min="0" max="100" step="0.5" value="${Number(it.discount_pct || 0)}" style="width:58px;" oninput="updatePurchaseItemField(${idx}, 'discount_pct', this.value)" /></td>
-      <td><input type="number" min="0" step="0.01" value="${Number(it.gst_rate || 0)}" style="width:58px;" oninput="updatePurchaseItemField(${idx}, 'gst_rate', this.value)" /></td>
-      <td class="num" id="purchase-line-total-${idx}">${fmtINR(lineTotal)}</td>
-      <td><button type="button" class="icon-action" onclick="draftPurchaseItems.splice(${idx},1);renderPurchaseEditor()">×</button></td>
+      <td data-label="HSN"><input value="${esc(it.hsn_code || "")}" placeholder="HSN" style="width:82px;" oninput="updatePurchaseItemField(${idx}, 'hsn_code', this.value)" /></td>
+      <td data-label="Batch"><input value="${esc(it.batch_no || "")}" placeholder="Batch" style="width:76px;" oninput="updatePurchaseItemField(${idx}, 'batch_no', this.value)" /></td>
+      <td data-label="Qty"><input type="number" min="1" value="${Number(it.qty || 1)}" style="width:66px;" oninput="updatePurchaseItemField(${idx}, 'qty', this.value)" /></td>
+      <td data-label="Rate ₹"><input type="number" min="0" step="0.01" value="${Number(it.unit_price || 0)}" style="width:88px;" oninput="updatePurchaseItemField(${idx}, 'unit_price', this.value)" /></td>
+      <td data-label="Disc %"><input type="number" min="0" max="100" step="0.5" value="${Number(it.discount_pct || 0)}" style="width:58px;" oninput="updatePurchaseItemField(${idx}, 'discount_pct', this.value)" /></td>
+      <td data-label="GST %"><input type="number" min="0" step="0.01" value="${Number(it.gst_rate || 0)}" style="width:58px;" oninput="updatePurchaseItemField(${idx}, 'gst_rate', this.value)" /></td>
+      <td data-label="Total" class="num" id="purchase-line-total-${idx}">${fmtINR(lineTotal)}</td>
+      <td data-label=""><button type="button" class="icon-action" onclick="draftPurchaseItems.splice(${idx},1);renderPurchaseEditor()">×</button></td>
     </tr>`;
   }).join("") || `<tr><td colspan="10" class="invoice-empty">Add an item or scan a supplier bill to populate rows.</td></tr>`;
 

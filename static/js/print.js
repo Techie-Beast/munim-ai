@@ -124,7 +124,7 @@ export function renderPrintableBillHTML(bill, biz, internal = false) {
           </div>
         </div>
 
-        <table style="border-top:2px solid #0369a1;border-bottom:2px solid #0369a1;">
+        <div class="table-wrap"><table style="border-top:2px solid #0369a1;border-bottom:2px solid #0369a1;">
           <thead>
             <tr><th>ITEMS</th><th class="num">QTY.</th><th class="num">RATE</th><th class="num">TAX</th><th class="num">AMOUNT</th></tr>
           </thead>
@@ -138,9 +138,9 @@ export function renderPrintableBillHTML(bill, biz, internal = false) {
               <td class="num">${fmtINR(bill.grand_total)}</td>
             </tr>
           </tbody>
-        </table>
+        </table></div>
 
-        <div style="display:grid;grid-template-columns:1.1fr 1fr;gap:24px;margin-top:16px;">
+        <div class="doc-footer-grid">
           <div style="font-size:12px;">
             <div style="font-weight:700;margin-bottom:4px;">BANK DETAILS</div>
             <table style="width:100%;font-size:12px;">
@@ -205,19 +205,19 @@ export function renderPrintableBillHTML(bill, biz, internal = false) {
           <strong>M/s.</strong> ${esc(bill.customer_name)}<br>
           <em>Please receive the following goods in good condition.</em>
         </div>
-        <table>
+        <div class="table-wrap"><table>
           <thead><tr><th>#</th><th>Particulars</th><th class="num">Quantity</th><th class="num">Rate</th><th class="num">GST</th><th class="num">Remarks / Total</th></tr></thead>
           <tbody>${rows}</tbody>
-        </table>
+        </table></div>
         <div style="display:flex;justify-content:flex-end;margin-top:12px;">
-          <table style="width:320px;">
+          <table style="width:min(320px,100%);">
             <tr><td>Current Bill</td><td class="num">${fmtINR(bill.grand_total)}</td></tr>
             <tr><td>Back Bal (Previous Balance)</td><td class="num">${fmtINR(bill.previous_balance || 0)}</td></tr>
             <tr><td>Received</td><td class="num">${fmtINR(receivedAmt)}</td></tr>
             <tr><th>Balance Due</th><th class="num">${fmtINR(balanceAmt)}</th></tr>
           </table>
         </div>
-        <div style="display:flex;justify-content:space-between;align-items:flex-end;margin-top:28px;">
+        <div style="display:flex;justify-content:space-between;align-items:flex-end;flex-wrap:wrap;gap:18px;margin-top:28px;">
           <div>___________________________<br><strong>Customer's Signature</strong></div>
           <div style="text-align:right;">${sigImg}<strong>For ${esc((biz.business_name || "VANYA TRADERS").toUpperCase())}</strong></div>
         </div>
@@ -267,12 +267,12 @@ export function renderPrintableQuoteHTML(q, biz) {
         ${q.customer_address ? esc(q.customer_address) + "<br>" : ""}
         ${q.customer_gstin ? "GSTIN: " + esc(q.customer_gstin) : ""}
       </div>
-      <table>
+      <div class="table-wrap"><table>
         <thead><tr><th>#</th><th>Item</th><th class="num">Qty</th><th class="num">Rate</th><th class="num">GST</th><th class="num">Total</th></tr></thead>
         <tbody>${rows}</tbody>
-      </table>
+      </table></div>
       <div style="display:flex;justify-content:flex-end;margin-top:16px;">
-        <table style="width:320px;">
+        <table style="width:min(320px,100%);">
           <tr><td>Subtotal</td><td class="num">${fmtINR(q.subtotal)}</td></tr>
           <tr><td>GST</td><td class="num">${fmtINR(q.gst_total)}</td></tr>
           ${q.delivery_cost > 0 ? `<tr><td>Delivery Charges</td><td class="num">${fmtINR(q.delivery_cost)}</td></tr>` : ""}
@@ -374,12 +374,12 @@ export function renderPrintableSalesVoucherHTML(v, biz = {}, internal = false) {
         ${pAddr ? `${esc(pAddr)}<br>` : ""}
         ${pGstin ? `GSTIN: ${esc(pGstin)}` : ""}
       </div>
-      <table>
+      <div class="table-wrap"><table>
         <thead><tr><th>#</th><th>Item</th><th class="num">Qty</th><th class="num">Rate</th><th class="num">Disc</th><th class="num">GST</th><th class="num">Amount</th></tr></thead>
         <tbody>${rows || `<tr><td colspan="7">No items</td></tr>`}</tbody>
-      </table>
+      </table></div>
       <div style="display:flex;justify-content:flex-end;margin-top:14px;">
-        <table style="width:320px;">
+        <table style="width:min(320px,100%);">
           <tr><td>Subtotal</td><td class="num">${fmtINR(v.subtotal)}</td></tr>
           ${v.cgst_total > 0 ? `<tr><td>CGST</td><td class="num">${fmtINR(v.cgst_total)}</td></tr>` : ""}
           ${v.sgst_total > 0 ? `<tr><td>SGST</td><td class="num">${fmtINR(v.sgst_total)}</td></tr>` : ""}

@@ -60,12 +60,12 @@ function renderUsersTab() {
     return `<div class="card"><p style="color:#64748b;margin:0;">Loading team members...</p></div>`;
   }
   const rows = staffUsersCache.map((u) => {
-    const permTags = (u.permissions || []).map((p) => `<span class="badge badge-b2c" style="margin:1px 2px;">${esc(PERM_LABELS[p] || p)}</span>`).join("");
+    const permTags = (u.permissions || []).map((p) => `<span class="badge badge-b2c">${esc(PERM_LABELS[p] || p)}</span>`).join("");
     return `<tr>
       <td><strong>${esc(u.full_name)}</strong><br><small class="muted">@${esc(u.username)}</small></td>
       <td>${esc(u.phone || "—")}</td>
       <td><span class="badge ${u.role === "admin" ? "badge-b2b" : "badge-paid"}">${esc(u.role.toUpperCase())}</span></td>
-      <td>${permTags || "—"}</td>
+      <td><div style="display:flex;flex-wrap:wrap;gap:4px;min-width:150px;">${permTags || "—"}</div></td>
       <td><span class="badge ${u.is_active ? "badge-paid" : "badge-unpaid"}">${u.is_active ? "Active" : "Disabled"}</span></td>
       <td><button class="btn btn-sm btn-outline" onclick="openEditStaffModal(${u.id})">Edit / Access</button></td>
     </tr>`;
@@ -289,7 +289,7 @@ export function renderSettings() {
       <form onsubmit="changeAdminPassword(event)" class="form-grid" style="align-items:end;">
         <div class="field" style="margin:0;"><label>Current Password *</label><input id="pw-cur" type="password" required /></div>
         <div class="field" style="margin:0;"><label>New Password (min 6 chars) *</label><input id="pw-new" type="password" minlength="6" required /></div>
-        <button class="btn btn-outline" type="submit">Update Password</button>
+        <button class="btn btn-outline" type="submit" style="justify-self:start;">Update Password</button>
       </form>
     </div>`}`;
 }
