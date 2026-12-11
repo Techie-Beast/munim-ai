@@ -7,6 +7,7 @@ import * as salesVouchers from "./views/sales_vouchers.js";
 import * as inventory from "./views/inventory.js";
 import * as parties from "./views/parties.js";
 import * as purchases from "./views/purchases.js";
+import * as purchaseVouchers from "./views/purchase_vouchers.js";
 import * as expenses from "./views/expenses.js";
 import * as reports from "./views/reports.js";
 import * as settings from "./views/settings.js";
@@ -44,6 +45,16 @@ export async function renderPublicRoute() {
     const token = hash.replace("#/view/voucher/", "").trim();
     try {
       const { voucher, business } = await api(`/api/public/vouchers/${encodeURIComponent(token)}`);
+      appEl.innerHTML = renderPrintableSalesVoucherHTML(voucher, business, false);
+    } catch (e) {
+      appEl.innerHTML = `<div class="doc-sheet"><h2>Document Not Found</h2><p>${esc(e.message)}</p></div>`;
+    }
+    return true;
+  }
+  if (hash.startsWith("#/view/pvoucher/")) {
+    const token = hash.replace("#/view/pvoucher/", "").trim();
+    try {
+      const { voucher, business } = await api(`/api/public/purchase-vouchers/${encodeURIComponent(token)}`);
       appEl.innerHTML = renderPrintableSalesVoucherHTML(voucher, business, false);
     } catch (e) {
       appEl.innerHTML = `<div class="doc-sheet"><h2>Document Not Found</h2><p>${esc(e.message)}</p></div>`;
@@ -182,6 +193,7 @@ export async function loadAll() {
       if (hasPerm("purchases") || hasPerm("reports")) {
         jobs.push(assign(api("/api/purchases"), (pu) => { state.purchases = pu.purchases || []; }));
         jobs.push(assign(api("/api/payments-out"), (po) => { state.paymentsOut = po.payments_out || []; }));
+        jobs.push(assign(api("/api/purchase-vouchers"), (pv) => { state.purchaseVouchers = pv.vouchers || []; }));
       }
       if (hasPerm("expenses") || hasPerm("reports")) {
         jobs.push(assign(api("/api/expenses"), (ex) => { state.expenses = ex.expenses || []; }));
@@ -211,6 +223,7 @@ export async function switchTab(tab) {
   state.mobileNavOpen = false;
   const groupForTab = {
     customers: "parties",
+    shared_ledger: "parties",
     inventory: "items",
     bills: "sales",
     quotations: "sales",
@@ -221,6 +234,9 @@ export async function switchTab(tab) {
     proforma_invoices: "sales",
     purchases: "purchases",
     payments_out: "purchases",
+    purchase_returns: "purchases",
+    debit_notes: "purchases",
+    purchase_orders: "purchases",
   };
   if (groupForTab[tab]) state.navigationExpanded[groupForTab[tab]] = true;
   if (tab === "inventory" && navigator.onLine && !state.offlineMode) {
@@ -281,7 +297,10 @@ export function renderCreateDropdown(id) {
     <button onclick="closeCreateMenus();openCreateVoucherModal('PROFORMA')">Proforma Invoice</button>` : ""}
     ${canPurch || canExp ? `<div style="padding:6px 12px;font-size:10px;font-weight:700;color:#64748b;background:#f8fafc;">PURCHASES &amp; EXPENSES</div>` : ""}
     ${canPurch ? `<button onclick="closeCreateMenus();openCreatePurchaseModal()">Purchase Invoice</button>
-    <button onclick="closeCreateMenus();openRecordPaymentOutModal()">Payment Out</button>` : ""}
+    <button onclick="closeCreateMenus();openRecordPaymentOutModal()">Payment Out</button>
+    <button onclick="closeCreateMenus();openCreatePurchaseVoucherModal('PURCHASE_RETURN')">Purchase Return</button>
+    <button onclick="closeCreateMenus();openCreatePurchaseVoucherModal('DEBIT_NOTE')">Debit Note</button>
+    <button onclick="closeCreateMenus();openCreatePurchaseVoucherModal('PURCHASE_ORDER')">Purchase Order</button>` : ""}
     ${canExp ? `<button onclick="closeCreateMenus();openExpenseModal()">Expense</button>
     <button onclick="closeCreateMenus();openMfgCostModal()">Label Printing Cost</button>` : ""}
   </div>`;
@@ -358,10 +377,10 @@ export function renderApp() {
   if (isStaff) {
     const navIcon = (glyph) => `<span class="nav-icon" aria-hidden="true">${glyph}</span>`;
     const groupActive = {
-      parties: state.tab === "customers",
+      parties: state.tab === "customers" || state.tab === "shared_ledger",
       items: state.tab === "inventory",
       sales: ["bills", "bill_view", "quotations", "payments_in", "sales_returns", "credit_notes", "delivery_challans", "proforma_invoices"].includes(state.tab),
-      purchases: state.tab === "purchases" || state.tab === "payments_out",
+      purchases: ["purchases", "payments_out", "purchase_returns", "debit_notes", "purchase_orders"].includes(state.tab),
       staff: state.tab === "settings" && state.settingsTab === "users",
     };
     const directItem = (id, label, glyph, badge = 0) => {
@@ -384,10 +403,10 @@ export function renderApp() {
 
     navHTML = `<div class="nav-section">GENERAL</div>
       ${hasPerm("dashboard") ? directItem("dashboard", "Dashboard", "▦") : ""}
-      ${hasPerm("parties") ? navGroup("parties", "Parties", "♙", [["customers", "All Parties"], [null, "SharedLedger"]]) : ""}
+      ${hasPerm("parties") ? navGroup("parties", "Parties", "♙", [["customers", "All Parties"], ["shared_ledger", "SharedLedger"]]) : ""}
       ${hasPerm("inventory") ? navGroup("items", "Items", "◇", [["inventory", "Inventory"], [null, "Godown (Warehouse)"]]) : ""}
       ${hasPerm("view_sales") ? navGroup("sales", "Sales", "▤", [["bills", "Sales Invoices"], ["quotations", "Quotation / Estimate"], ["payments_in", "Payment In"], ["sales_returns", "Sales Return"], ["credit_notes", "Credit Note"], ["delivery_challans", "Delivery Challan"], ["proforma_invoices", "Proforma Invoice"]]) : ""}
-      ${hasPerm("purchases") ? navGroup("purchases", "Purchases", "▧", [["purchases", "Purchase Invoices"], ["payments_out", "Payment Out"], [null, "Purchase Return"], [null, "Debit Note"], [null, "Purchase Orders"]]) : ""}
+      ${hasPerm("purchases") ? navGroup("purchases", "Purchases", "▧", [["purchases", "Purchase Invoices"], ["payments_out", "Payment Out"], ["purchase_returns", "Purchase Return"], ["debit_notes", "Debit Note"], ["purchase_orders", "Purchase Orders"]]) : ""}
       ${hasPerm("expenses") ? directItem("expenses", "Expenses", "▤") : ""}
       ${hasPerm("reports") ? directItem("reports", "Reports", "▥") : ""}
       ${showRoadmap ? `
@@ -417,6 +436,9 @@ export function renderApp() {
     else if (state.tab === "bill_view") bodyHTML = sales.renderBillDetail();
     else if (state.tab === "purchases") bodyHTML = purchases.renderPurchases();
     else if (state.tab === "payments_out") bodyHTML = purchases.renderPaymentsOut();
+    else if (state.tab === "purchase_returns") bodyHTML = purchaseVouchers.renderPurchaseVoucherRegister("PURCHASE_RETURN");
+    else if (state.tab === "debit_notes") bodyHTML = purchaseVouchers.renderPurchaseVoucherRegister("DEBIT_NOTE");
+    else if (state.tab === "purchase_orders") bodyHTML = purchaseVouchers.renderPurchaseVoucherRegister("PURCHASE_ORDER");
     else if (state.tab === "expenses") bodyHTML = expenses.renderExpenses();
     else if (state.tab === "inventory") bodyHTML = inventory.renderInventory();
     else if (state.tab === "orders") bodyHTML = inventory.renderAdminOrders();
@@ -429,6 +451,7 @@ export function renderApp() {
     else if (state.tab === "mfg_costs") bodyHTML = reports.renderMfgCosts();
     else if (state.tab === "reports") bodyHTML = reports.renderReports();
     else if (state.tab === "customers") bodyHTML = parties.renderCustomers();
+    else if (state.tab === "shared_ledger") bodyHTML = parties.renderSharedLedger();
     else if (state.tab === "settings") bodyHTML = settings.renderSettings();
   } else {
     if (state.tab === "client_catalog") bodyHTML = client.renderClientCatalog();
@@ -551,6 +574,7 @@ Object.assign(window, {
   ...inventory,
   ...parties,
   ...purchases,
+  ...purchaseVouchers,
   ...expenses,
   ...reports,
   ...settings,

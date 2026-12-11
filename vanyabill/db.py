@@ -29,6 +29,7 @@ STOCK_LEDGER_TYPES = (
     "SALES_RETURN",
     "PURCHASE",
     "PURCHASE_EDIT",
+    "PURCHASE_RETURN",
 )
 
 
@@ -53,7 +54,8 @@ def _migrate_stock_ledger_check(conn: sqlite3.Connection) -> None:
     row = conn.execute(
         "SELECT sql FROM sqlite_master WHERE type='table' AND name='stock_ledger'"
     ).fetchone()
-    if not row or "SALES_RETURN" in (row["sql"] or ""):
+    sql_text = (row["sql"] or "") if row else ""
+    if not row or ("SALES_RETURN" in sql_text and "PURCHASE_RETURN" in sql_text):
         return
     allowed_sql = ", ".join(f"'{t}'" for t in STOCK_LEDGER_TYPES)
     conn.execute("PRAGMA foreign_keys=OFF;")
@@ -646,6 +648,90 @@ def init_db() -> None:
                 line_total REAL NOT NULL,
                 FOREIGN KEY (voucher_id) REFERENCES sales_vouchers(id) ON DELETE CASCADE
             );
+
+            CREATE TABLE IF NOT EXISTS payment_out_allocations (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                payment_out_id INTEGER NOT NULL,
+                purchase_id INTEGER NOT NULL,
+                purchase_number TEXT NOT NULL,
+                amount_applied REAL NOT NULL DEFAULT 0,
+                discount_applied REAL NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL,
+                FOREIGN KEY (payment_out_id) REFERENCES payments_out(id) ON DELETE CASCADE,
+                FOREIGN KEY (purchase_id) REFERENCES purchase_invoices(id) ON DELETE CASCADE
+            );
+
+            CREATE TABLE IF NOT EXISTS purchase_vouchers (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                voucher_type TEXT NOT NULL CHECK(voucher_type IN ('PURCHASE_RETURN', 'DEBIT_NOTE', 'PURCHASE_ORDER')),
+                voucher_number TEXT UNIQUE NOT NULL,
+                voucher_date TEXT NOT NULL,
+                valid_until TEXT DEFAULT '',
+                validity_days INTEGER DEFAULT 30,
+                supplier_id INTEGER,
+                supplier_name TEXT NOT NULL,
+                supplier_phone TEXT DEFAULT '',
+                supplier_address TEXT DEFAULT '',
+                supplier_gstin TEXT DEFAULT '',
+                supplier_state TEXT DEFAULT 'Haryana',
+                linked_purchase_id INTEGER,
+                linked_purchase_number TEXT DEFAULT '',
+                subtotal REAL NOT NULL DEFAULT 0,
+                gst_total REAL NOT NULL DEFAULT 0,
+                cgst_total REAL NOT NULL DEFAULT 0,
+                sgst_total REAL NOT NULL DEFAULT 0,
+                igst_total REAL NOT NULL DEFAULT 0,
+                discount_mode TEXT NOT NULL DEFAULT 'AFTER_TAX',
+                discount_amount REAL NOT NULL DEFAULT 0,
+                additional_charges REAL NOT NULL DEFAULT 0,
+                additional_charge_label TEXT DEFAULT '',
+                additional_charge_gst_rate REAL NOT NULL DEFAULT 0,
+                round_off REAL NOT NULL DEFAULT 0,
+                grand_total REAL NOT NULL DEFAULT 0,
+                amount_received REAL NOT NULL DEFAULT 0,
+                payment_mode TEXT DEFAULT 'Bank Transfer',
+                status TEXT NOT NULL DEFAULT 'OPEN' CHECK(status IN ('OPEN', 'CONVERTED', 'CLOSED')),
+                converted_purchase_id INTEGER,
+                public_token TEXT UNIQUE NOT NULL,
+                notes TEXT DEFAULT '',
+                created_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS purchase_voucher_items (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                voucher_id INTEGER NOT NULL,
+                product_id INTEGER,
+                sku TEXT DEFAULT '',
+                item_name TEXT NOT NULL,
+                hsn_code TEXT DEFAULT '',
+                unit TEXT DEFAULT 'Unit',
+                qty INTEGER NOT NULL,
+                unit_price REAL NOT NULL,
+                discount_pct REAL NOT NULL DEFAULT 0,
+                discount_amount REAL NOT NULL DEFAULT 0,
+                gst_rate REAL NOT NULL DEFAULT 0,
+                gst_amount REAL NOT NULL DEFAULT 0,
+                line_total REAL NOT NULL,
+                FOREIGN KEY (voucher_id) REFERENCES purchase_vouchers(id) ON DELETE CASCADE
+            );
+
+            CREATE TABLE IF NOT EXISTS expense_items (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                expense_id INTEGER NOT NULL,
+                item_name TEXT NOT NULL,
+                item_type TEXT NOT NULL DEFAULT 'PRODUCT',
+                hsn_code TEXT DEFAULT '',
+                unit TEXT DEFAULT 'Unit',
+                qty REAL NOT NULL DEFAULT 1,
+                unit_price REAL NOT NULL DEFAULT 0,
+                discount_pct REAL NOT NULL DEFAULT 0,
+                discount_amount REAL NOT NULL DEFAULT 0,
+                gst_rate REAL NOT NULL DEFAULT 0,
+                gst_amount REAL NOT NULL DEFAULT 0,
+                itc_eligibility TEXT NOT NULL DEFAULT 'ELIGIBLE',
+                line_total REAL NOT NULL DEFAULT 0,
+                FOREIGN KEY (expense_id) REFERENCES expenses(id) ON DELETE CASCADE
+            );
             """
         )
 
@@ -683,6 +769,52 @@ def init_db() -> None:
             ("quotation_items", "discount_pct", "REAL NOT NULL DEFAULT 0"),
             ("quotation_items", "discount_amount", "REAL NOT NULL DEFAULT 0"),
             ("customers", "party_role", "TEXT NOT NULL DEFAULT 'CUSTOMER'"),
+            ("customers", "category", "TEXT DEFAULT ''"),
+            ("customers", "pan", "TEXT DEFAULT ''"),
+            ("customers", "opening_balance", "REAL NOT NULL DEFAULT 0"),
+            ("customers", "opening_balance_type", "TEXT NOT NULL DEFAULT 'TO_COLLECT'"),
+            ("customers", "pincode", "TEXT DEFAULT ''"),
+            ("customers", "city", "TEXT DEFAULT ''"),
+            ("customers", "shipping_addresses_json", "TEXT DEFAULT ''"),
+            ("customers", "credit_period_days", "INTEGER NOT NULL DEFAULT 30"),
+            ("customers", "credit_limit", "REAL NOT NULL DEFAULT 0"),
+            ("customers", "contact_person", "TEXT DEFAULT ''"),
+            ("customers", "contact_dob", "TEXT DEFAULT ''"),
+            ("customers", "bank_account_no", "TEXT DEFAULT ''"),
+            ("customers", "bank_ifsc", "TEXT DEFAULT ''"),
+            ("customers", "bank_holder_name", "TEXT DEFAULT ''"),
+            ("customers", "bank_name", "TEXT DEFAULT ''"),
+            ("customers", "bank_branch", "TEXT DEFAULT ''"),
+            ("customers", "upi_id", "TEXT DEFAULT ''"),
+            ("products", "item_type", "TEXT NOT NULL DEFAULT 'PRODUCT'"),
+            ("products", "purchase_price", "REAL NOT NULL DEFAULT 0"),
+            ("products", "sales_tax_inclusive", "INTEGER NOT NULL DEFAULT 0"),
+            ("products", "purchase_tax_inclusive", "INTEGER NOT NULL DEFAULT 0"),
+            ("products", "secondary_unit", "TEXT DEFAULT ''"),
+            ("products", "conversion_rate", "REAL NOT NULL DEFAULT 1"),
+            ("products", "discount_type", "TEXT NOT NULL DEFAULT 'PERCENT'"),
+            ("products", "discount_value", "REAL NOT NULL DEFAULT 0"),
+            ("products", "enable_batching", "INTEGER NOT NULL DEFAULT 0"),
+            ("products", "enable_low_stock_alert", "INTEGER NOT NULL DEFAULT 1"),
+            ("products", "batch_no", "TEXT DEFAULT ''"),
+            ("products", "expiry_date", "TEXT DEFAULT ''"),
+            ("products", "mfg_date", "TEXT DEFAULT ''"),
+            ("products", "wholesale_min_qty", "INTEGER NOT NULL DEFAULT 0"),
+            ("purchase_invoices", "discount_mode", "TEXT NOT NULL DEFAULT 'AFTER_TAX'"),
+            ("purchase_invoices", "payment_terms_days", "INTEGER NOT NULL DEFAULT 30"),
+            ("purchase_invoices", "additional_charges", "REAL NOT NULL DEFAULT 0"),
+            ("purchase_invoices", "additional_charge_gst_rate", "REAL NOT NULL DEFAULT 0"),
+            ("purchase_invoices", "round_off", "REAL NOT NULL DEFAULT 0"),
+            ("purchase_invoices", "settlement_discount", "REAL NOT NULL DEFAULT 0"),
+            ("purchase_items", "discount_pct", "REAL NOT NULL DEFAULT 0"),
+            ("purchase_items", "discount_amount", "REAL NOT NULL DEFAULT 0"),
+            ("purchase_items", "batch_no", "TEXT DEFAULT ''"),
+            ("purchase_items", "expiry_date", "TEXT DEFAULT ''"),
+            ("purchase_items", "mfg_date", "TEXT DEFAULT ''"),
+            ("expenses", "place_of_supply", "TEXT DEFAULT 'Haryana'"),
+            ("expenses", "discount_amount", "REAL NOT NULL DEFAULT 0"),
+            ("expenses", "additional_charges", "REAL NOT NULL DEFAULT 0"),
+            ("expenses", "itc_eligibility", "TEXT NOT NULL DEFAULT 'ELIGIBLE'"),
         )
         col_cache: dict[str, set[str]] = {}
         for tbl, col, ddl in safe_alters:
@@ -736,6 +868,9 @@ def init_db() -> None:
             "credit_note_seq": "1",
             "challan_seq": "1",
             "proforma_seq": "1",
+            "purchase_return_seq": "1",
+            "debit_note_seq": "1",
+            "po_seq": "1",
         }
         for k, v in defaults.items():
             conn.execute("INSERT OR IGNORE INTO settings(key, value) VALUES (?, ?)", (k, v))

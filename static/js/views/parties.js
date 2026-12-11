@@ -102,6 +102,8 @@ export function setPartyDetailTab(tab) {
 }
 
 function partyMatchesFilter(party) {
+  const cat = state.partyCategory || "ALL";
+  if (cat !== "ALL" && (party.customer?.category || "Uncategorized") !== cat) return false;
   if (state.partyFilter === "TO_COLLECT") return party.collectible > 0;
   if (state.partyFilter === "TO_PAY") return party.payable > 0;
   if (state.partyFilter === "SUPPLIERS") return party.role === "SUPPLIER" || party.role === "BOTH" || party.purchases.length > 0;
@@ -124,11 +126,15 @@ export function renderPartyWorkspace(parties, party) {
   if (state.partyDetailTab === "profile") {
     const source = party.customer || party.client || {};
     detail = `<div class="party-profile-grid">
-      <div><small>PARTY ROLE</small><strong>${esc(party.role)} (${esc(party.type)})</strong></div>
+      <div><small>PARTY ROLE &amp; CATEGORY</small><strong>${esc(party.role)} (${esc(party.type)})${source.category ? ` · ${esc(source.category)}` : ""}</strong></div>
       <div><small>PHONE</small><strong>${esc(source.phone || "—")}</strong></div>
       <div><small>EMAIL</small><strong>${esc(source.email || "—")}</strong></div>
-      <div><small>GSTIN</small><strong>${esc(source.gstin || "Non-GSTIN")}</strong></div>
-      <div class="party-profile-wide"><small>ADDRESS</small><strong>${esc(source.address || "—")}</strong></div>
+      <div><small>GSTIN / PAN</small><strong>${esc(source.gstin || "Non-GSTIN")}${source.pan ? ` · PAN: ${esc(source.pan)}` : ""}</strong></div>
+      <div><small>CREDIT TERMS &amp; LIMIT</small><strong>${Number(source.credit_period_days ?? 30)} Days · Limit ${Number(source.credit_limit || 0) > 0 ? fmtINR(source.credit_limit) : "Unlimited"}</strong></div>
+      <div><small>OPENING BALANCE</small><strong>${fmtINR(source.opening_balance || 0)} (${esc(source.opening_balance_type === "TO_PAY" ? "To Pay" : "To Collect")})</strong></div>
+      <div class="party-profile-wide"><small>BILLING ADDRESS</small><strong>${esc([source.address, source.city, source.state, source.pincode].filter(Boolean).join(", ") || "—")}</strong></div>
+      ${source.bank_account_no || source.upi_id ? `<div class="party-profile-wide"><small>PARTY BANK / UPI</small><strong>${esc([source.bank_name, source.bank_account_no ? `A/c ${source.bank_account_no}` : "", source.bank_ifsc ? `IFSC ${source.bank_ifsc}` : "", source.upi_id ? `UPI ${source.upi_id}` : ""].filter(Boolean).join(" · "))}</strong></div>` : ""}
+      ${source.contact_person ? `<div><small>CONTACT PERSON</small><strong>${esc(source.contact_person)}${source.contact_dob ? ` (DOB ${esc(source.contact_dob)})` : ""}</strong></div>` : ""}
       ${party.client ? `<div><small>PORTAL LOGIN</small><strong>${esc(party.client.username)} · ${party.client.is_active ? "Active" : "Inactive"}</strong></div>` : `<div><small>PORTAL LOGIN</small><strong>No client login linked</strong></div>`}
     </div>`;
   } else if (state.partyDetailTab === "items") {
@@ -136,13 +142,21 @@ export function renderPartyWorkspace(parties, party) {
     party.bills.forEach((bill) => (bill.items || []).forEach((item) => {
       const name = item.item_name || item.name || "Item";
       const key = `${item.sku || ""}|${name}`;
-      const current = itemTotals.get(key) || { name, sku: item.sku || "—", qty: 0, total: 0 };
-      current.qty += Number(item.qty ?? item.quantity ?? 0);
-      current.total += Number(item.line_total || 0);
+      const current = itemTotals.get(key) || { name, sku: item.sku || "—", sQty: 0, sTotal: 0, pQty: 0, pTotal: 0 };
+      current.sQty += Number(item.qty ?? item.quantity ?? 0);
+      current.sTotal += Number(item.line_total || 0);
       itemTotals.set(key, current);
     }));
-    const rows = [...itemTotals.values()].map((item) => `<tr><td><strong>${esc(item.name)}</strong><br><small class="muted">${esc(item.sku)}</small></td><td>${item.qty}</td><td class="num">${fmtINR(item.total)}</td></tr>`).join("");
-    detail = `<div class="table-wrap"><table><thead><tr><th>Item</th><th>Qty Sold</th><th class="num">Sales Value</th></tr></thead><tbody>${rows || `<tr><td colspan="3" class="party-empty">No item transactions for this party.</td></tr>`}</tbody></table></div>`;
+    party.purchases.forEach((pur) => (pur.items || []).forEach((item) => {
+      const name = item.item_name || item.name || "Item";
+      const key = `${item.sku || ""}|${name}`;
+      const current = itemTotals.get(key) || { name, sku: item.sku || "—", sQty: 0, sTotal: 0, pQty: 0, pTotal: 0 };
+      current.pQty += Number(item.qty ?? 0);
+      current.pTotal += Number(item.line_total || 0);
+      itemTotals.set(key, current);
+    }));
+    const rows = [...itemTotals.values()].map((item) => `<tr><td><strong>${esc(item.name)}</strong><br><small class="muted">${esc(item.sku)}</small></td><td class="num">${item.sQty}</td><td class="num">${fmtINR(item.sTotal)}</td><td class="num">${item.pQty}</td><td class="num">${fmtINR(item.pTotal)}</td></tr>`).join("");
+    detail = `<div class="table-wrap"><table><thead><tr><th>Item</th><th class="num">Sales Qty</th><th class="num">Sales Amt</th><th class="num">Purchase Qty</th><th class="num">Purchase Amt</th></tr></thead><tbody>${rows || `<tr><td colspan="5" class="party-empty">No item transactions for this party.</td></tr>`}</tbody></table></div>`;
   } else if (state.partyDetailTab === "ledger") {
     let runningBalance = 0;
     const ledgerRows = party.bills.slice().sort((a, b) => String(a.bill_date).localeCompare(String(b.bill_date)) || Number(a.id) - Number(b.id)).map((bill) => {
@@ -202,14 +216,64 @@ export function renderCustomers() {
     </tr>`;
   }).join("");
 
-  return `<div class="topbar"><h2>All Parties (${parties.length})</h2><div style="display:flex;gap:8px;flex-wrap:wrap;">${canEditParties ? `<button class="btn btn-primary" onclick="openAddCustomerModal()">+ Create Party</button>` : ""}</div></div>
+  const categories = [...new Set((state.customers || []).map((c) => c.category).filter(Boolean))].sort();
+  return `<div class="topbar"><h2>All Parties (${parties.length})</h2><div style="display:flex;gap:8px;flex-wrap:wrap;"><button class="btn btn-outline" onclick="switchTab('shared_ledger')">SharedLedger</button>${canEditParties ? `<button class="btn btn-primary" onclick="openAddCustomerModal()">+ Create Party</button>` : ""}</div></div>
     <div class="party-summary-tabs four-col"><button class="${state.partyFilter === "ALL" ? "active" : ""}" onclick="state.partyFilter='ALL';renderApp()"><span>All Parties</span><strong>${parties.length}</strong></button><button class="${state.partyFilter === "SUPPLIERS" ? "active" : ""}" onclick="state.partyFilter='SUPPLIERS';renderApp()"><span>Suppliers</span><strong>${parties.filter((p) => p.role === "SUPPLIER" || p.role === "BOTH" || p.purchases.length > 0).length}</strong></button><button class="${state.partyFilter === "TO_COLLECT" ? "active" : ""}" onclick="state.partyFilter='TO_COLLECT';renderApp()"><span>To Collect</span><strong>${fmtINR(collectTotal)}</strong></button><button class="${state.partyFilter === "TO_PAY" ? "active" : ""}" onclick="state.partyFilter='TO_PAY';renderApp()"><span>To Pay</span><strong>${fmtINR(payTotal)}</strong></button></div>
     <div class="card party-register-card">
       <div class="party-register-tools" style="justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
-        <label class="invoice-search"><span aria-hidden="true">⌕</span><input type="search" placeholder="Search party name, phone, GSTIN" value="${esc(state.partySearch)}" oninput="state.partySearch=this.value;renderApp()" /></label>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+          <label class="invoice-search"><span aria-hidden="true">⌕</span><input type="search" placeholder="Search party name, phone, GSTIN" value="${esc(state.partySearch)}" oninput="state.partySearch=this.value;renderApp()" /></label>
+          <select class="invoice-filter" onchange="state.partyCategory=this.value;renderApp()">
+            <option value="ALL">All Categories</option>
+            ${categories.map((cat) => `<option value="${esc(cat)}" ${state.partyCategory === cat ? "selected" : ""}>${esc(cat)}</option>`).join("")}
+          </select>
+        </div>
         <span class="list-count-pill">Showing ${filtered.length} of ${parties.length} parties</span>
       </div>
-      <div class="table-wrap"><table class="party-register-table"><thead><tr><th>Party Name</th><th>Category</th><th>Mobile Number</th><th>Role</th><th>Client Portal</th><th class="num">Balance</th></tr></thead><tbody>${rows || `<tr><td colspan="6" class="party-empty">No parties match this filter.</td></tr>`}</tbody></table></div>
+      <div class="table-wrap"><table class="party-register-table"><thead><tr><th>Party Name</th><th>Type / Category</th><th>Mobile Number</th><th>Role</th><th>Client Portal</th><th class="num">Balance</th></tr></thead><tbody>${rows || `<tr><td colspan="6" class="party-empty">No parties match this filter.</td></tr>`}</tbody></table></div>
+    </div>`;
+}
+
+export function renderSharedLedger() {
+  const parties = getPartyRegister();
+  const activeKey = state.sharedLedgerKey || parties[0]?.key || "";
+  const party = parties.find((p) => p.key === activeKey) || parties[0];
+  const q = (state.partySearch || "").trim().toLocaleLowerCase();
+  const list = parties.filter((p) => !q || p.name.toLocaleLowerCase().includes(q));
+  const listHTML = list.map((p) => `
+    <button class="party-list-row ${party && p.key === party.key ? "active" : ""}" onclick="state.sharedLedgerKey='${encodeURIComponent(p.key)}';renderApp()">
+      <span><strong>${esc(p.name)}</strong><small>${esc(p.role)} · ${esc(p.type)}</small></span>
+      <strong>${p.payable > 0 ? `Pay ${fmtINR(p.payable)}` : fmtINR(p.outstanding)}</strong>
+    </button>`).join("");
+  const txRows = party ? [
+    ...party.bills.map((b) => ({ dt: b.bill_date, kind: "Sales Invoice", num: b.bill_number, amt: b.grand_total, st: b.payment_status })),
+    ...party.purchases.map((p) => ({ dt: p.purchase_date, kind: "Purchase Invoice", num: p.purchase_number, amt: p.grand_total, st: p.payment_status })),
+  ].sort((a, b) => String(b.dt).localeCompare(String(a.dt))) : [];
+  return `
+    <div class="topbar">
+      <h2>SharedLedger (${parties.length} Parties)</h2>
+      <div style="display:flex;gap:8px;align-items:center;">
+        <span class="view-only-pill">👁 View Only Mode</span>
+        <button class="btn btn-outline" onclick="switchTab('customers')">← All Parties</button>
+      </div>
+    </div>
+    <div class="party-workspace">
+      <aside class="party-workspace-list">
+        <div class="party-workspace-list-head"><input type="search" placeholder="Search parties" value="${esc(state.partySearch)}" oninput="state.partySearch=this.value;renderApp()" /></div>
+        <div class="party-workspace-list-scroll">${listHTML || `<div class="party-empty">No parties found.</div>`}</div>
+      </aside>
+      <section class="party-workspace-detail">
+        ${party ? `
+          <div class="party-detail-heading">
+            <div><small>SHARED PARTY LEDGER · VIEW ONLY</small><h2>${esc(party.name)}</h2><span>${esc(party.customer?.phone || party.client?.phone || "No phone")} · ${esc(party.role)}</span></div>
+            <div class="party-detail-actions">
+              <div class="party-balance-chip"><small>${party.payable > 0 ? "PAYABLE" : "RECEIVABLE"}</small><strong>${fmtINR(party.payable > 0 ? party.payable : party.outstanding)}</strong></div>
+              <button class="btn btn-outline" onclick="window.print()">Print Ledger</button>
+            </div>
+          </div>
+          <div class="table-wrap"><table><thead><tr><th>Date</th><th>Transaction Type</th><th>Transaction #</th><th class="num">Amount</th><th>Status</th></tr></thead><tbody>${txRows.map((t) => `<tr><td>${esc(formatBillDate(t.dt))}</td><td>${esc(t.kind)}</td><td><strong>${esc(t.num)}</strong></td><td class="num"><strong>${fmtINR(t.amt)}</strong></td><td><span class="badge ${t.st === "PAID" ? "badge-paid" : t.st === "PARTIAL" ? "badge-partial" : "badge-unpaid"}">${esc(t.st)}</span></td></tr>`).join("") || `<tr><td colspan="5" class="party-empty">No transactions in SharedLedger yet.</td></tr>`}</tbody></table></div>
+        ` : `<div class="party-empty">Select a party to view its read-only SharedLedger.</div>`}
+      </section>
     </div>`;
 }
 
@@ -278,63 +342,165 @@ export async function submitEnablePartyPortal(e, customerId) {
   }
 }
 
+const PARTY_CATEGORIES = ["Retail", "Wholesale", "Distributor", "Hospitality", "Corporate", "Manufacturer", "Raw Material Vendor", "Other"];
+
+export function setPartyModalTab(tab) {
+  document.querySelectorAll("[data-party-tab-btn]").forEach((b) => b.classList.toggle("active", b.dataset.partyTabBtn === tab));
+  document.querySelectorAll("[data-party-tab-panel]").forEach((p) => { p.style.display = p.dataset.partyTabPanel === tab ? "block" : "none"; });
+}
+
+function renderPartyFormModal(c = null) {
+  const isEdit = Boolean(c);
+  const title = isEdit ? `Edit Party — ${c.company_name || c.name}` : "Create Party";
+  const partyName = c ? (c.company_name || c.name) : "";
+  const catOpts = PARTY_CATEGORIES.map((cat) => `<option value="${esc(cat)}" ${c?.category === cat ? "selected" : ""}>${esc(cat)}</option>`).join("");
+  openModal(title, `<form id="party-modal-form" onsubmit="submitPartyModal(event, ${c ? c.id : "null"}, false)">
+    <div class="modal-tab-layout">
+      <div class="modal-tab-rail">
+        <button type="button" class="active" data-party-tab-btn="basic" onclick="setPartyModalTab('basic')">Basic Details *</button>
+        <button type="button" data-party-tab-btn="address" onclick="setPartyModalTab('address')">Address</button>
+        <button type="button" data-party-tab-btn="credit" onclick="setPartyModalTab('credit')">Credit Settings</button>
+        <button type="button" data-party-tab-btn="bank" onclick="setPartyModalTab('bank')">Contact &amp; Bank</button>
+      </div>
+      <div class="modal-tab-body">
+        <div data-party-tab-panel="basic">
+          <div class="form-grid">
+            <div class="field"><label>Party Name *</label><input id="cu-name" required value="${esc(partyName)}" oninput="document.getElementById('cu-save-btn').disabled=!this.value.trim();if(document.getElementById('cu-save-new'))document.getElementById('cu-save-new').disabled=!this.value.trim();" /></div>
+            <div class="field"><label>Party Type</label><select id="cu-role"><option value="CUSTOMER" ${c?.party_role === "CUSTOMER" || !c ? "selected" : ""}>Customer</option><option value="SUPPLIER" ${c?.party_role === "SUPPLIER" ? "selected" : ""}>Supplier</option><option value="BOTH" ${c?.party_role === "BOTH" ? "selected" : ""}>Both</option></select></div>
+            <div class="field"><label>Party Category</label><select id="cu-cat"><option value="">— Select Category —</option>${catOpts}</select></div>
+            <div class="field"><label>Mobile Number</label><input id="cu-phone" value="${esc(c?.phone || "")}" /></div>
+            <div class="field"><label>GSTIN (auto-marks B2B)</label><input id="cu-gstin" value="${esc(c?.gstin || "")}" /></div>
+            <div class="field"><label>PAN Number</label><input id="cu-pan" value="${esc(c?.pan || "")}" /></div>
+            <div class="field"><label>Email</label><input id="cu-email" type="email" value="${esc(c?.email || "")}" /></div>
+            <div class="field"><label>Opening Balance (₹)</label><div style="display:flex;gap:6px;"><input id="cu-ob" type="number" step="0.01" value="${Number(c?.opening_balance || 0)}" style="flex:1;" /><select id="cu-ob-type" style="width:120px;"><option value="TO_COLLECT" ${c?.opening_balance_type !== "TO_PAY" ? "selected" : ""}>To Collect</option><option value="TO_PAY" ${c?.opening_balance_type === "TO_PAY" ? "selected" : ""}>To Pay</option></select></div></div>
+          </div>
+        </div>
+        <div data-party-tab-panel="address" style="display:none;">
+          <div class="form-grid">
+            <div class="field" style="grid-column:1 / -1;"><label>Billing Address</label><input id="cu-addr" value="${esc(c?.address || "")}" /></div>
+            <div class="field"><label>Pincode</label><input id="cu-pin" value="${esc(c?.pincode || "")}" /></div>
+            <div class="field"><label>City</label><input id="cu-city" value="${esc(c?.city || "")}" /></div>
+            <div class="field"><label>State</label><input id="cu-state" value="${esc(c?.state || state.settings.business_state || "Haryana")}" /></div>
+          </div>
+        </div>
+        <div data-party-tab-panel="credit" style="display:none;">
+          <div class="form-grid">
+            <div class="field"><label>Credit Period (Days)</label><input id="cu-cp" type="number" min="0" value="${Number(c?.credit_period_days ?? 30)}" /></div>
+            <div class="field"><label>Credit Limit (₹)</label><input id="cu-cl" type="number" min="0" step="0.01" value="${Number(c?.credit_limit || 0)}" /></div>
+          </div>
+        </div>
+        <div data-party-tab-panel="bank" style="display:none;">
+          <div class="form-grid">
+            <div class="field"><label>Contact Person Name</label><input id="cu-cperson" value="${esc(c?.contact_person || "")}" /></div>
+            <div class="field"><label>Date of Birth</label><input id="cu-dob" type="date" value="${esc(c?.contact_dob || "")}" /></div>
+            <div class="field"><label>Bank Account Number</label><input id="cu-acct" value="${esc(c?.bank_account_no || "")}" /></div>
+            <div class="field"><label>Re-Enter Account Number</label><input id="cu-acct2" value="${esc(c?.bank_account_no || "")}" /></div>
+            <div class="field"><label>IFSC Code</label><input id="cu-ifsc" value="${esc(c?.bank_ifsc || "")}" /></div>
+            <div class="field"><label>Account Holder Name</label><input id="cu-holder" value="${esc(c?.bank_holder_name || "")}" /></div>
+            <div class="field"><label>Bank Name</label><input id="cu-bname" value="${esc(c?.bank_name || "")}" /></div>
+            <div class="field"><label>Branch Name</label><input id="cu-branch" value="${esc(c?.bank_branch || "")}" /></div>
+            <div class="field"><label>UPI ID</label><input id="cu-upi" value="${esc(c?.upi_id || "")}" /></div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div style="display:flex;justify-content:space-between;gap:8px;margin-top:14px;flex-wrap:wrap;">
+      ${isEdit ? `<button type="button" class="btn btn-danger" onclick="deleteParty(${c.id})">Delete Party</button>` : `<span></span>`}
+      <div style="display:flex;gap:8px;">
+        <button type="button" class="btn btn-outline" onclick="closeModal()">Cancel</button>
+        ${!isEdit ? `<button id="cu-save-new" type="button" class="btn btn-outline" ${!partyName ? "disabled" : ""} onclick="submitPartyModal(event, null, true)">Save &amp; New</button>` : ""}
+        <button id="cu-save-btn" class="btn btn-primary" type="submit" ${!partyName ? "disabled" : ""}>${isEdit ? "Update Party" : "Save Party"}</button>
+      </div>
+    </div>
+  </form>`);
+}
+
 export function openAddCustomerModal() {
-  openModal("Add Party", `<form onsubmit="submitCustomer(event)"><div class="form-grid"><div class="field"><label>Name *</label><input id="cu-name" required /></div><div class="field"><label>Role</label><select id="cu-role"><option value="CUSTOMER">Customer</option><option value="SUPPLIER">Supplier</option><option value="BOTH">Both</option></select></div><div class="field"><label>Phone</label><input id="cu-phone" /></div><div class="field"><label>GSTIN (Optional — auto-marks B2B)</label><input id="cu-gstin" /></div><div class="field"><label>State</label><input id="cu-state" value="${esc(state.settings.business_state || "Haryana")}" /></div><div class="field"><label>Address</label><input id="cu-addr" /></div></div><button class="btn btn-primary" type="submit">Save Party</button></form>`);
+  renderPartyFormModal(null);
 }
 
 export function openEditPartyModal(id) {
   const c = state.customers.find((x) => Number(x.id) === Number(id));
   if (!c) return;
-  openModal(`Edit Party — ${c.company_name || c.name}`, `<form onsubmit="submitEditParty(event, ${c.id})"><div class="form-grid"><div class="field"><label>Name *</label><input id="cu-name" required value="${esc(c.company_name || c.name)}" /></div><div class="field"><label>Role</label><select id="cu-role"><option value="CUSTOMER" ${c.party_role === "CUSTOMER" ? "selected" : ""}>Customer</option><option value="SUPPLIER" ${c.party_role === "SUPPLIER" ? "selected" : ""}>Supplier</option><option value="BOTH" ${c.party_role === "BOTH" ? "selected" : ""}>Both</option></select></div><div class="field"><label>Phone</label><input id="cu-phone" value="${esc(c.phone || "")}" /></div><div class="field"><label>GSTIN</label><input id="cu-gstin" value="${esc(c.gstin || "")}" /></div><div class="field"><label>State</label><input id="cu-state" value="${esc(c.state || "Haryana")}" /></div><div class="field"><label>Address</label><input id="cu-addr" value="${esc(c.address || "")}" /></div></div><button class="btn btn-primary" type="submit">Update Party</button></form>`);
+  renderPartyFormModal(c);
 }
 
-export async function submitEditParty(e, id) {
-  e.preventDefault();
+export async function submitPartyModal(e, id = null, saveAndNew = false) {
+  e?.preventDefault?.();
   const gstin = document.getElementById("cu-gstin").value.trim();
-  await api(`/api/customers/${id}`, {
-    method: "PUT",
-    body: JSON.stringify({
-      name: document.getElementById("cu-name").value,
-      party_role: document.getElementById("cu-role").value,
-      customer_type: gstin ? "B2B" : "B2C",
-      phone: document.getElementById("cu-phone").value,
-      gstin,
-      state: document.getElementById("cu-state").value,
-      address: document.getElementById("cu-addr").value,
-    }),
-  });
-  closeModal();
-  toast("Party updated!");
-  await triggerLoadAll();
-  triggerRender();
-}
-
-export async function submitCustomer(e) {
-  e.preventDefault();
-  const gstin = document.getElementById("cu-gstin").value.trim();
+  const acct = document.getElementById("cu-acct").value.trim();
+  const acct2 = document.getElementById("cu-acct2").value.trim();
+  if (acct && acct !== acct2) {
+    toast("Bank Account Number and Re-Entered Account Number must match.", true);
+    setPartyModalTab("bank");
+    return;
+  }
   const payload = {
-    name: document.getElementById("cu-name").value,
+    name: document.getElementById("cu-name").value.trim(),
     party_role: document.getElementById("cu-role").value,
+    category: document.getElementById("cu-cat").value,
     customer_type: gstin ? "B2B" : "B2C",
-    phone: document.getElementById("cu-phone").value,
+    phone: document.getElementById("cu-phone").value.trim(),
+    email: document.getElementById("cu-email").value.trim(),
     gstin,
-    state: document.getElementById("cu-state").value,
-    address: document.getElementById("cu-addr").value,
+    pan: document.getElementById("cu-pan").value.trim(),
+    opening_balance: parseFloat(document.getElementById("cu-ob").value || 0),
+    opening_balance_type: document.getElementById("cu-ob-type").value,
+    address: document.getElementById("cu-addr").value.trim(),
+    pincode: document.getElementById("cu-pin").value.trim(),
+    city: document.getElementById("cu-city").value.trim(),
+    state: document.getElementById("cu-state").value.trim(),
+    credit_period_days: parseInt(document.getElementById("cu-cp").value || 30, 10),
+    credit_limit: parseFloat(document.getElementById("cu-cl").value || 0),
+    contact_person: document.getElementById("cu-cperson").value.trim(),
+    contact_dob: document.getElementById("cu-dob").value,
+    bank_account_no: acct,
+    confirm_bank_account_no: acct2,
+    bank_ifsc: document.getElementById("cu-ifsc").value.trim(),
+    bank_holder_name: document.getElementById("cu-holder").value.trim(),
+    bank_name: document.getElementById("cu-bname").value.trim(),
+    bank_branch: document.getElementById("cu-branch").value.trim(),
+    upi_id: document.getElementById("cu-upi").value.trim(),
   };
   try {
-    await api("/api/customers", { method: "POST", body: JSON.stringify(payload) });
-    closeModal();
-    toast("Party saved!");
+    if (id) {
+      await api(`/api/customers/${id}`, { method: "PUT", body: JSON.stringify(payload) });
+      closeModal();
+      toast("Party updated!");
+    } else {
+      await api("/api/customers", { method: "POST", body: JSON.stringify(payload) });
+      toast("Party saved!");
+      if (saveAndNew) {
+        await triggerLoadAll();
+        renderPartyFormModal(null);
+        return;
+      }
+      closeModal();
+    }
     await triggerLoadAll();
     triggerRender();
   } catch (err) {
-    if (isNetworkError(err)) {
+    if (!id && isNetworkError(err)) {
       await queueOfflineMutation("CREATE_PARTY", "", payload);
       closeModal();
       toast("Party saved offline — will sync to Mac.");
       triggerRender();
       return;
     }
+    toast(err.message, true);
+  }
+}
+
+export async function deleteParty(id) {
+  if (!window.confirm("Delete this party? Parties with existing invoices cannot be deleted.")) return;
+  try {
+    await api(`/api/customers/${id}`, { method: "DELETE" });
+    closeModal();
+    state.partySelectedKey = "";
+    toast("Party deleted.");
+    await triggerLoadAll();
+    triggerRender();
+  } catch (err) {
     toast(err.message, true);
   }
 }

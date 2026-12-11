@@ -1,4 +1,4 @@
-const CACHE_NAME = "billeez-shell-v4";
+const CACHE_NAME = "billeez-shell-v5";
 const SHELL_ASSETS = [
   "/",
   "/index.html",
@@ -15,6 +15,7 @@ const SHELL_ASSETS = [
   "/js/views/sales.js",
   "/js/views/sales_vouchers.js",
   "/js/views/purchases.js",
+  "/js/views/purchase_vouchers.js",
   "/js/views/expenses.js",
   "/js/views/inventory.js",
   "/js/views/parties.js",

@@ -10,7 +10,7 @@ import urllib.parse
 from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from vanyabill import routes_ai, routes_inventory, routes_parties, routes_purchases, routes_reports, routes_sales, routes_sales_vouchers, routes_sync
+from vanyabill import routes_ai, routes_inventory, routes_parties, routes_purchase_vouchers, routes_purchases, routes_reports, routes_sales, routes_sales_vouchers, routes_sync
 from vanyabill.auth import get_current_user, hash_password, normalize_phone, require_auth, resolve_permissions, verify_password
 from vanyabill.db import DB_PATH, HOST, PORT, STATIC_DIR, get_db, init_db, now_iso
 
@@ -97,6 +97,8 @@ class VanyaBillHandler(BaseHTTPRequestHandler):
                 return
             if routes_sales_vouchers.handle_public_get(self, conn, path):
                 return
+            if routes_purchase_vouchers.handle_public_get(self, conn, path):
+                return
 
             user = require_auth(self, conn)
             if not user:
@@ -129,6 +131,8 @@ class VanyaBillHandler(BaseHTTPRequestHandler):
             if routes_sales.handle_get(self, conn, user, path, qs):
                 return
             if routes_sales_vouchers.handle_get(self, conn, user, path, qs):
+                return
+            if routes_purchase_vouchers.handle_get(self, conn, user, path, qs):
                 return
 
             self.send_json({"error": "Endpoint not found"}, 404)
@@ -213,6 +217,8 @@ class VanyaBillHandler(BaseHTTPRequestHandler):
                 return
             if routes_sales_vouchers.handle_post(self, conn, user, path, body):
                 return
+            if routes_purchase_vouchers.handle_post(self, conn, user, path, body):
+                return
 
             self.send_json({"error": "Endpoint not found"}, 404)
         except ValueError as ve:
@@ -240,6 +246,8 @@ class VanyaBillHandler(BaseHTTPRequestHandler):
                 return
             if routes_sales_vouchers.handle_put(self, conn, user, path, body):
                 return
+            if routes_purchase_vouchers.handle_put(self, conn, user, path, body):
+                return
 
             self.send_json({"error": "Endpoint not found"}, 404)
         finally:
@@ -253,9 +261,15 @@ class VanyaBillHandler(BaseHTTPRequestHandler):
             user = require_auth(self, conn)
             if not user:
                 return
+            if routes_inventory.handle_delete(self, conn, user, path):
+                return
+            if routes_parties.handle_delete(self, conn, user, path):
+                return
             if routes_purchases.handle_delete(self, conn, user, path):
                 return
             if routes_sales_vouchers.handle_delete(self, conn, user, path):
+                return
+            if routes_purchase_vouchers.handle_delete(self, conn, user, path):
                 return
             self.send_json({"error": "Endpoint not found"}, 404)
         finally:

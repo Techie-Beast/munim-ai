@@ -31,11 +31,47 @@ def _find_client_user_for_customer(conn: sqlite3.Connection, cust: sqlite3.Row |
 def _phone_in_use(conn: sqlite3.Connection, norm_phone: str, exclude_user_id: int | None = None) -> bool:
     if len(norm_phone) < 7:
         return False
+
+
+def handle_delete(handler, conn: sqlite3.Connection, user: dict, path: str) -> bool:
+    if path.startswith("/api/customers/") and len(path.strip("/").split("/")) == 3:
+        if not authorize(handler, user, "parties"):
+            return True
+        cid = int(path.split("/")[3])
+        has_links = conn.execute(
+            "SELECT 1 FROM bills WHERE customer_id = ? UNION ALL SELECT 1 FROM purchase_invoices WHERE supplier_id = ? LIMIT 1",
+            (cid, cid),
+        ).fetchone()
+        if has_links:
+            handler.send_json({"error": "Cannot delete a party that has existing sales or purchase invoices."}, 400)
+            return True
+        conn.execute("DELETE FROM customers WHERE id = ?", (cid,))
+        handler.send_json({"ok": True})
+        return True
+    return False
     for row in conn.execute("SELECT id, phone FROM users WHERE phone != ''").fetchall():
         if exclude_user_id and row["id"] == exclude_user_id:
             continue
         if normalize_phone(row["phone"]) == norm_phone:
             return True
+    return False
+
+
+def handle_delete(handler, conn: sqlite3.Connection, user: dict, path: str) -> bool:
+    if path.startswith("/api/customers/") and len(path.strip("/").split("/")) == 3:
+        if not authorize(handler, user, "parties"):
+            return True
+        cid = int(path.split("/")[3])
+        has_links = conn.execute(
+            "SELECT 1 FROM bills WHERE customer_id = ? UNION ALL SELECT 1 FROM purchase_invoices WHERE supplier_id = ? LIMIT 1",
+            (cid, cid),
+        ).fetchone()
+        if has_links:
+            handler.send_json({"error": "Cannot delete a party that has existing sales or purchase invoices."}, 400)
+            return True
+        conn.execute("DELETE FROM customers WHERE id = ?", (cid,))
+        handler.send_json({"ok": True})
+        return True
     return False
 
 
@@ -103,23 +139,99 @@ def handle_get(handler, conn: sqlite3.Connection, user: dict, path: str, qs: dic
     return False
 
 
+def handle_delete(handler, conn: sqlite3.Connection, user: dict, path: str) -> bool:
+    if path.startswith("/api/customers/") and len(path.strip("/").split("/")) == 3:
+        if not authorize(handler, user, "parties"):
+            return True
+        cid = int(path.split("/")[3])
+        has_links = conn.execute(
+            "SELECT 1 FROM bills WHERE customer_id = ? UNION ALL SELECT 1 FROM purchase_invoices WHERE supplier_id = ? LIMIT 1",
+            (cid, cid),
+        ).fetchone()
+        if has_links:
+            handler.send_json({"error": "Cannot delete a party that has existing sales or purchase invoices."}, 400)
+            return True
+        conn.execute("DELETE FROM customers WHERE id = ?", (cid,))
+        handler.send_json({"ok": True})
+        return True
+    return False
+
+
+def _extract_party_fields(body: dict) -> dict:
+    name = (body.get("name") or "").strip()
+    if not name:
+        raise ValueError("Party name is required")
+    gstin = (body.get("gstin") or "").strip().upper()
+    ctype = body.get("customer_type") or ("B2B" if gstin else "B2C")
+    role = (body.get("party_role") or "CUSTOMER").upper()
+    if role not in ("CUSTOMER", "SUPPLIER", "BOTH"):
+        role = "CUSTOMER"
+    ob_type = (body.get("opening_balance_type") or "TO_COLLECT").upper()
+    if ob_type not in ("TO_COLLECT", "TO_PAY"):
+        ob_type = "TO_COLLECT"
+    acct = (body.get("bank_account_no") or "").strip()
+    re_acct = (body.get("confirm_bank_account_no") or "").strip()
+    if acct and re_acct and acct != re_acct:
+        raise ValueError("Bank Account Number and Re-Entered Account Number must match")
+    ship_raw = body.get("shipping_addresses")
+    if isinstance(ship_raw, list):
+        ship_json = json.dumps(ship_raw)
+    else:
+        ship_json = body.get("shipping_addresses_json") or ""
+    return {
+        "name": name,
+        "company_name": (body.get("company_name") or "").strip(),
+        "customer_type": ctype,
+        "party_role": role,
+        "category": (body.get("category") or "").strip(),
+        "phone": (body.get("phone") or "").strip(),
+        "email": (body.get("email") or "").strip(),
+        "address": (body.get("address") or "").strip(),
+        "pincode": (body.get("pincode") or "").strip(),
+        "city": (body.get("city") or "").strip(),
+        "state": (body.get("state") or "Haryana").strip(),
+        "gstin": gstin,
+        "pan": (body.get("pan") or "").strip().upper(),
+        "opening_balance": round(float(body.get("opening_balance") or 0), 2),
+        "opening_balance_type": ob_type,
+        "credit_period_days": int(body.get("credit_period_days") if body.get("credit_period_days") is not None else 30),
+        "credit_limit": round(max(0.0, float(body.get("credit_limit") or 0)), 2),
+        "contact_person": (body.get("contact_person") or "").strip(),
+        "contact_dob": (body.get("contact_dob") or "").strip(),
+        "bank_account_no": acct,
+        "bank_ifsc": (body.get("bank_ifsc") or "").strip().upper(),
+        "bank_holder_name": (body.get("bank_holder_name") or "").strip(),
+        "bank_name": (body.get("bank_name") or "").strip(),
+        "bank_branch": (body.get("bank_branch") or "").strip(),
+        "upi_id": (body.get("upi_id") or "").strip(),
+        "shipping_addresses_json": ship_json,
+    }
+
+
 def handle_post(handler, conn: sqlite3.Connection, user: dict, path: str, body: dict) -> bool:
     if path == "/api/customers":
         if not authorize(handler, user, "parties", "sales", "purchases"):
             return True
-        name = (body.get("name") or "").strip()
-        gstin = (body.get("gstin") or "").strip()
-        ctype = body.get("customer_type") or ("B2B" if gstin else "B2C")
-        role = (body.get("party_role") or "CUSTOMER").upper()
-        if role not in ("CUSTOMER", "SUPPLIER", "BOTH"):
-            role = "CUSTOMER"
-        if not name:
-            handler.send_json({"error": "Customer name is required"}, 400)
+        try:
+            f = _extract_party_fields(body)
+        except ValueError as ve:
+            handler.send_json({"error": str(ve)}, 400)
             return True
         cur = conn.execute(
-            """INSERT INTO customers(name, company_name, customer_type, party_role, phone, email, address, gstin, state, created_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-            (name, body.get("company_name") or "", ctype, role, body.get("phone") or "", body.get("email") or "", body.get("address") or "", gstin, body.get("state") or "Haryana", now_iso()),
+            """INSERT INTO customers(
+                   name, company_name, customer_type, party_role, category, phone, email, address, pincode, city, state,
+                   gstin, pan, opening_balance, opening_balance_type, credit_period_days, credit_limit,
+                   contact_person, contact_dob, bank_account_no, bank_ifsc, bank_holder_name, bank_name, bank_branch,
+                   upi_id, shipping_addresses_json, created_at
+               ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (
+                f["name"], f["company_name"], f["customer_type"], f["party_role"], f["category"],
+                f["phone"], f["email"], f["address"], f["pincode"], f["city"], f["state"],
+                f["gstin"], f["pan"], f["opening_balance"], f["opening_balance_type"],
+                f["credit_period_days"], f["credit_limit"], f["contact_person"], f["contact_dob"],
+                f["bank_account_no"], f["bank_ifsc"], f["bank_holder_name"], f["bank_name"], f["bank_branch"],
+                f["upi_id"], f["shipping_addresses_json"], now_iso(),
+            ),
         )
         handler.send_json({"id": cur.lastrowid}, 201)
         return True
@@ -285,23 +397,49 @@ def handle_post(handler, conn: sqlite3.Connection, user: dict, path: str, body: 
     return False
 
 
+def handle_delete(handler, conn: sqlite3.Connection, user: dict, path: str) -> bool:
+    if path.startswith("/api/customers/") and len(path.strip("/").split("/")) == 3:
+        if not authorize(handler, user, "parties"):
+            return True
+        cid = int(path.split("/")[3])
+        has_links = conn.execute(
+            "SELECT 1 FROM bills WHERE customer_id = ? UNION ALL SELECT 1 FROM purchase_invoices WHERE supplier_id = ? LIMIT 1",
+            (cid, cid),
+        ).fetchone()
+        if has_links:
+            handler.send_json({"error": "Cannot delete a party that has existing sales or purchase invoices."}, 400)
+            return True
+        conn.execute("DELETE FROM customers WHERE id = ?", (cid,))
+        handler.send_json({"ok": True})
+        return True
+    return False
+
+
 def handle_put(handler, conn: sqlite3.Connection, user: dict, path: str, body: dict) -> bool:
     if path.startswith("/api/customers/") and len(path.strip("/").split("/")) == 3:
         if not authorize(handler, user, "parties", "sales", "purchases"):
             return True
         cid = int(path.split("/")[3])
-        name = (body.get("name") or "").strip()
-        if not name:
-            handler.send_json({"error": "Party name is required"}, 400)
+        try:
+            f = _extract_party_fields(body)
+        except ValueError as ve:
+            handler.send_json({"error": str(ve)}, 400)
             return True
-        gstin = (body.get("gstin") or "").strip()
-        ctype = body.get("customer_type") or ("B2B" if gstin else "B2C")
-        role = (body.get("party_role") or "CUSTOMER").upper()
-        if role not in ("CUSTOMER", "SUPPLIER", "BOTH"):
-            role = "CUSTOMER"
         conn.execute(
-            """UPDATE customers SET name=?, company_name=?, customer_type=?, party_role=?, phone=?, email=?, address=?, gstin=?, state=? WHERE id=?""",
-            (name, body.get("company_name") or "", ctype, role, body.get("phone") or "", body.get("email") or "", body.get("address") or "", gstin, body.get("state") or "Haryana", cid),
+            """UPDATE customers SET
+                   name=?, company_name=?, customer_type=?, party_role=?, category=?, phone=?, email=?, address=?,
+                   pincode=?, city=?, state=?, gstin=?, pan=?, opening_balance=?, opening_balance_type=?,
+                   credit_period_days=?, credit_limit=?, contact_person=?, contact_dob=?, bank_account_no=?,
+                   bank_ifsc=?, bank_holder_name=?, bank_name=?, bank_branch=?, upi_id=?, shipping_addresses_json=?
+               WHERE id=?""",
+            (
+                f["name"], f["company_name"], f["customer_type"], f["party_role"], f["category"],
+                f["phone"], f["email"], f["address"], f["pincode"], f["city"], f["state"],
+                f["gstin"], f["pan"], f["opening_balance"], f["opening_balance_type"],
+                f["credit_period_days"], f["credit_limit"], f["contact_person"], f["contact_dob"],
+                f["bank_account_no"], f["bank_ifsc"], f["bank_holder_name"], f["bank_name"], f["bank_branch"],
+                f["upi_id"], f["shipping_addresses_json"], cid,
+            ),
         )
         handler.send_json({"ok": True})
         return True
@@ -367,4 +505,22 @@ def handle_put(handler, conn: sqlite3.Connection, user: dict, path: str, body: d
         handler.send_json({"ok": True, "user": _serialize_user(updated)})
         return True
 
+    return False
+
+
+def handle_delete(handler, conn: sqlite3.Connection, user: dict, path: str) -> bool:
+    if path.startswith("/api/customers/") and len(path.strip("/").split("/")) == 3:
+        if not authorize(handler, user, "parties"):
+            return True
+        cid = int(path.split("/")[3])
+        has_links = conn.execute(
+            "SELECT 1 FROM bills WHERE customer_id = ? UNION ALL SELECT 1 FROM purchase_invoices WHERE supplier_id = ? LIMIT 1",
+            (cid, cid),
+        ).fetchone()
+        if has_links:
+            handler.send_json({"error": "Cannot delete a party that has existing sales or purchase invoices."}, 400)
+            return True
+        conn.execute("DELETE FROM customers WHERE id = ?", (cid,))
+        handler.send_json({"ok": True})
+        return True
     return False

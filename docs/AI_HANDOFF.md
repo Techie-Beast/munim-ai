@@ -1,7 +1,7 @@
 # Billeez — AI Engineering Handoff & Architecture Guide
 
-Last Updated: 2026-12-10 (Asia/Kolkata)
-Active Branch: `codex/phase3-dashboard-sales`
+Last Updated: 2026-12-11 (Asia/Kolkata)
+Active Branch: `codex/phase3b-core-modules`
 
 > **Purpose:** This living document gives any AI assistant or developer the exact current state, file map, database schema, run/test commands, known bugs, and next tasks so work can continue seamlessly across tools.
 
@@ -28,9 +28,10 @@ Active Branch: `codex/phase3-dashboard-sales`
 | `vanyabill/pdf_extract.py` | Zero-dependency pure-Python PDF layout extractor (with `pdftotext` fallback) | Handles PDF 1.5 `/ObjStm` + `/ToUnicode` CMaps |
 | `vanyabill/routes_sales.py` | `/api/bills`, `/api/bills/<id>/{duplicate,cancel,profit}`, `/api/quotations`, `/api/public/...` | Shared `compute_voucher_totals()` (`Before/After Tax` discount, taxable charges GST), Split Payments, Profit Details |
 | `vanyabill/routes_sales_vouchers.py` | `/api/payments-in`, `/api/sales-returns`, `/api/credit-notes`, `/api/delivery-challans`, `/api/proforma-invoices`, `/api/public/vouchers/<token>` | Multi-bill FIFO settlement + reversal, Sales Return stock restoration, Credit Note linking, Challan/Proforma conversion |
-| `vanyabill/routes_inventory.py` | `/api/products`, `/api/stock-ledger`, `/api/orders` | Stock reservation, accept/reject client orders, manual stock adjustments |
-| `vanyabill/routes_parties.py` | `/api/customers`, `/api/clients`, `/api/parties/<id>/portal-toggle`, `/api/users` | Party roles, inline Client Portal toggle, and Staff RBAC CRUD |
-| `vanyabill/routes_purchases.py` | `/api/purchases`, `/api/payments-out`, `/api/expenses` | Stock-adding purchases, transactional edits (`PURCHASE_EDIT`), Payment Out, GST expenses |
+| `vanyabill/routes_inventory.py` | `/api/products`, `/api/stock-ledger`, `/api/orders` | Product/Service CRUD, alternative units, batching, `Adjust Stock`, reservation & client orders |
+| `vanyabill/routes_parties.py` | `/api/customers`, `/api/clients`, `/api/parties/<id>/portal-toggle`, `/api/users` | Extended Party fields (opening balance, credit limit/period, PAN, bank/UPI), Client Portal toggle, RBAC |
+| `vanyabill/routes_purchases.py` | `/api/purchases`, `/api/payments-out`, `/api/expenses` | Shared-engine Purchases (`Before/After Tax`), FIFO `Payment Out` + reversal, itemized GST/ITC Expenses |
+| `vanyabill/routes_purchase_vouchers.py` | `/api/purchase-returns`, `/api/debit-notes`, `/api/purchase-orders`, `/api/public/purchase-vouchers/<token>` | Linked `Purchase Return` stock deduction + delete reversal, `Debit Note`, `Purchase Order` (`+30d`) conversion |
 | `vanyabill/routes_ai.py` | `/api/ai/scan-bill` | Gemini API (`gemini-2.5-flash`) PDF/photo extraction with local PDF fallback (5 MB limit) |
 | `vanyabill/routes_sync.py` | `/api/sync/snapshot`, `/api/sync/push`, `/api/sync/logs` | Offline-first two-way sync, `MOB-xxx` number assignment, Mac-wins conflict log |
 | `vanyabill/routes_reports.py` | `/api/reports`, `/api/dashboard`, `/api/manufacturer-costs`, `/api/settings` | Reports + Net GST ITC calculation + CSV export + settings |
@@ -42,7 +43,7 @@ Active Branch: `codex/phase3-dashboard-sales`
 | `static/js/state.js` | Shared reactive state, `api()`, `toast()`, `openModal()`, `copyLink()` | Central client helpers |
 | `static/js/scan.js` | Shared Gemini AI + local PDF scan & catalog/party matching helper | Reused across Sales, Purchases, and Expenses |
 | `static/js/print.js` | Printable tax invoice, paper slip, quotation, and imported PDF views | Includes paise-preserving `numberToIndianWords()` |
-| `static/js/views/*.js` | Focused UI views (`dashboard`, `sales`, `sales_vouchers`, `purchases`, `expenses`, `inventory`, `parties`, `reports`, `settings`, `client`) | Full Phase 3A Dashboard + all 7 Sales modules & responsive iOS Safari PWA fixes |
+| `static/js/views/*.js` | Focused UI views (`dashboard`, `sales`, `sales_vouchers`, `purchases`, `purchase_vouchers`, `expenses`, `inventory`, `parties`, `reports`, `settings`, `client`) | Full Phase 3A (Dashboard+Sales) & Phase 3B (Parties/SharedLedger, Items, Purchases suite, GST Expenses) |
 | `static/js/main.js` | App shell, navigation, auth, keyboard shortcuts, `window` bindings | Hides unbuilt stubs unless `show_roadmap_modules === "1"` |
 | `scripts/import_mybillbook_sales.py` | Idempotent CSV importer for myBillBook sales summaries | Loaded 786 records into `imported_sales_summaries` |
 | `scripts/import_mybillbook_invoice_pdfs.py` | PDF parser for all 6 myBillBook item table variants | Uses `vanyabill.pdf_extract` (no external binary required) |
@@ -119,3 +120,13 @@ See [`IMPLEMENTATION_PLAN.md`](./IMPLEMENTATION_PLAN.md), [`REFERENCE_CLONE_PLAN
    - **Sales Return & Credit Note:** `Link to Sales Invoice` item-locking + unlink confirmation, stock restoration/reversal (`SALES_RETURN` ledger type), public Billeez print links (`#/view/voucher/<token>`).
    - **Delivery Challan & Proforma Invoice:** Standalone composers + `Convert to Sales Invoice` conversion (`POST .../<id>/convert`) and Print (`renderPrintableSalesVoucherHTML`).
 4. **Tests & Cache:** Bumped Service Worker cache to `billeez-shell-v4`, expanded `tests/test_app.py` (`test_phase3a_sales_suite_and_dashboard`), and verified all syntax checks, unit tests (`2/2 OK`), and SQLite migration on a copy of `data/vanyabill.db`. Next: user verification on Mac/iPhone, followed by functional audit & implementation of `Parties`, `Items`, `Purchases`, `Cash & Bank`, `Reports`, `POS`, and `Settings`.
+
+---
+
+## 10. Completed Audits & Phase 3B (`codex/phase3b-core-modules`, 2026-12-11)
+
+1. **Completed Remaining Functional Audits:** Audited and documented all remaining modules on `https://mybillbook.in` across [`FUNCTIONAL_AUDIT_PARTIES_ITEMS_PURCHASES_EXPENSES.md`](./FUNCTIONAL_AUDIT_PARTIES_ITEMS_PURCHASES_EXPENSES.md) and [`FUNCTIONAL_AUDIT_REMAINING_MODULES.md`](./FUNCTIONAL_AUDIT_REMAINING_MODULES.md) (`Cash & Bank`, `Automated Bills`, `E-Invoicing`, `Reports`, `POS Billing`, `Settings`).
+2. **Parties & SharedLedger Parity (`vanyabill/routes_parties.py`, `static/js/views/parties.js`):** Added 4-tab `Create/Edit Party` modal (`Basic Details *`, `Address`, `Credit Settings`, `Contact & Bank` with account confirmation match, Opening Balance To Collect/Pay, PAN, Pincode/City, Category filter, Delete guard), upgraded `Profile` & `Item Wise Report` (Sales + Purchase), and added read-only `SharedLedger` split view.
+3. **Items & Stock Adjustment Parity (`vanyabill/routes_inventory.py`, `static/js/views/inventory.js`):** Added KPI cards (`Stock Value`, `Low Stock` toggle, `Expiring in 30d`), Category/Search filters, Item Split Workspace (`Item Details`, `Stock Details`, `Party Wise Report`), 3-tab `Product` / `Service` composer (Alternative Unit conversion, With/Without Tax flags, Purchase Price, Batching/Expiry), and `Adjust Stock` dialog with live `Stock Calculation` preview.
+4. **Purchases Suite & Expenses Parity (`vanyabill/routes_purchases.py`, `vanyabill/routes_purchase_vouchers.py`, `purchases.js`, `purchase_vouchers.js`, `expenses.js`):** Upgraded Purchase Invoices (`Before/After Tax` discount, Batch No., Disc %, Payment Terms, Round Off), built party-locked FIFO `Payment Out` + reversal, built `Purchase Return` (stock deduction + delete restoration), `Debit Note`, and `Purchase Order` (`+30d` Valid Till + `Convert to Purchase`), and upgraded `Expenses` with itemized rows, `Expense With GST` toggle, `Place of Supply`, `ITC Applicable` (`ELIGIBLE`/`INELIGIBLE`/`INELIGIBLE_OTHERS`), and Edit support. Bumped Service Worker to `billeez-shell-v5` and passed `3/3` end-to-end tests + `MIGRATION_3B_OK 29` tables.
+5. **Next Phase (Phase 3C):** Implement `Cash & Bank`, `Automated Bills`, full `Reports` (`GSTR-1/2/3B`, `Profit & Loss`, `Balance Sheet`, `Daybook`), `POS Billing`, and `Invoice/Print/Reminders Settings` from [`FUNCTIONAL_AUDIT_REMAINING_MODULES.md`](./FUNCTIONAL_AUDIT_REMAINING_MODULES.md).

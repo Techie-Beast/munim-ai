@@ -324,10 +324,21 @@ const VOUCHER_TITLES = {
   CREDIT_NOTE: "CREDIT NOTE",
   DELIVERY_CHALLAN: "DELIVERY CHALLAN",
   PROFORMA: "PROFORMA INVOICE",
+  PURCHASE_RETURN: "PURCHASE RETURN",
+  DEBIT_NOTE: "DEBIT NOTE",
+  PURCHASE_ORDER: "PURCHASE ORDER",
 };
 
 export function renderPrintableSalesVoucherHTML(v, biz = {}, internal = false) {
-  const title = VOUCHER_TITLES[v.voucher_type] || "SALES VOUCHER";
+  const title = VOUCHER_TITLES[v.voucher_type] || "VOUCHER";
+  const isPurchase = ["PURCHASE_RETURN", "DEBIT_NOTE", "PURCHASE_ORDER"].includes(v.voucher_type);
+  const partyLabel = isPurchase ? "Supplier / Bill From" : "Bill To";
+  const pName = v.supplier_name || v.customer_name || "";
+  const pPhone = v.supplier_phone || v.customer_phone || "";
+  const pAddr = v.supplier_address || v.customer_address || "";
+  const pGstin = v.supplier_gstin || v.customer_gstin || "";
+  const refNo = v.linked_purchase_number || v.linked_bill_number || "";
+  const validDt = v.valid_until || v.due_date || "";
   const rows = (v.items || []).map((it, idx) => `
     <tr>
       <td>${idx + 1}</td>
@@ -352,16 +363,16 @@ export function renderPrintableSalesVoucherHTML(v, biz = {}, internal = false) {
         <div style="text-align:right;">
           <span class="badge badge-b2b">${esc(title)}</span>
           <h3 style="margin:6px 0 2px;">${esc(v.voucher_number)}</h3>
-          <div style="font-size:12px;color:#475569;">Date: ${esc(v.voucher_date)}${v.due_date ? ` | Expiry/Due: ${esc(v.due_date)}` : ""}</div>
-          ${v.linked_bill_number ? `<div style="font-size:11.5px;color:#4c3cce;">Against Invoice: <strong>${esc(v.linked_bill_number)}</strong></div>` : ""}
+          <div style="font-size:12px;color:#475569;">Date: ${esc(v.voucher_date)}${validDt ? ` | Valid/Due: ${esc(validDt)}` : ""}</div>
+          ${refNo ? `<div style="font-size:11.5px;color:#4c3cce;">Against: <strong>${esc(refNo)}</strong></div>` : ""}
         </div>
       </div>
       <div style="margin-bottom:14px;">
-        <div style="font-size:10.5px;text-transform:uppercase;color:#64748b;font-weight:700;">Bill To</div>
-        <strong>${esc(v.customer_name)}</strong><br>
-        ${v.customer_phone ? `Phone: ${esc(v.customer_phone)}<br>` : ""}
-        ${v.customer_address ? `${esc(v.customer_address)}<br>` : ""}
-        ${v.customer_gstin ? `GSTIN: ${esc(v.customer_gstin)}` : ""}
+        <div style="font-size:10.5px;text-transform:uppercase;color:#64748b;font-weight:700;">${partyLabel}</div>
+        <strong>${esc(pName)}</strong><br>
+        ${pPhone ? `Phone: ${esc(pPhone)}<br>` : ""}
+        ${pAddr ? `${esc(pAddr)}<br>` : ""}
+        ${pGstin ? `GSTIN: ${esc(pGstin)}` : ""}
       </div>
       <table>
         <thead><tr><th>#</th><th>Item</th><th class="num">Qty</th><th class="num">Rate</th><th class="num">Disc</th><th class="num">GST</th><th class="num">Amount</th></tr></thead>

@@ -389,6 +389,145 @@ class TestVanyaBill(unittest.TestCase):
         self.assertEqual(len(dash["daily_sales_series"]), 7)
         self.assertEqual(len(dash["weekly_sales_series"]), 4)
 
+    def test_phase3b_parties_items_purchases_expenses(self):
+        code, login = self.req("POST", "/api/auth/login", {"username": "admin", "password": "newpass123"})
+        if code != 200:
+            code, login = self.req("POST", "/api/auth/login", {"username": "admin", "password": "admin123"})
+        self.assertEqual(code, 200)
+        tok = login["token"]
+
+        # 1. Extended Party CRUD & bank confirmation validation
+        bad_bank_code, _ = self.req("POST", "/api/customers", {
+            "name": "Bad Bank Party",
+            "bank_account_no": "1234",
+            "confirm_bank_account_no": "9999",
+        }, token=tok)
+        self.assertEqual(bad_bank_code, 400)
+
+        p_code, sup = self.req("POST", "/api/customers", {
+            "name": "Alpine Bottles Ltd",
+            "party_role": "SUPPLIER",
+            "category": "Manufacturer",
+            "pan": "AABCA1122K",
+            "gstin": "06AABCA1122K1Z3",
+            "opening_balance": 2500.0,
+            "opening_balance_type": "TO_PAY",
+            "credit_period_days": 45,
+            "credit_limit": 100000.0,
+            "pincode": "121002",
+            "city": "Faridabad",
+            "bank_account_no": "5020001122",
+            "confirm_bank_account_no": "5020001122",
+            "bank_ifsc": "HDFC0001122",
+        }, token=tok)
+        self.assertEqual(p_code, 201)
+
+        # 2. Extended Item CRUD & Adjust Stock mode ADD / REDUCE
+        it_code, prod = self.req("POST", "/api/products", {
+            "sku": "VS-TEST-3B",
+            "name": "Preform 500ml",
+            "item_type": "PRODUCT",
+            "category": "Raw Material",
+            "unit": "Box",
+            "secondary_unit": "Pcs",
+            "conversion_rate": 100,
+            "purchase_price": 150.0,
+            "b2c_price": 220.0,
+            "gst_rate": 18.0,
+            "enable_batching": True,
+            "batch_no": "B-01",
+            "stock_qty": 20,
+        }, token=tok)
+        self.assertEqual(it_code, 201)
+        _, adj1 = self.req("POST", f"/api/products/{prod['id']}/stock", {"mode": "ADD", "qty": 10, "note": "Restock"}, token=tok)
+        self.assertEqual(adj1["stock_qty"], 30)
+        _, adj2 = self.req("POST", f"/api/products/{prod['id']}/stock", {"mode": "REDUCE", "qty": 5, "note": "Damaged"}, token=tok)
+        self.assertEqual(adj2["stock_qty"], 25)
+
+        # 3. Purchase Invoice (BEFORE_TAX + additional GST + batch_no) + Multi-bill Payment Out + Delete reversal
+        _, pi1 = self.req("POST", "/api/purchases", {
+            "supplier_id": sup["id"],
+            "supplier_name": "Alpine Bottles Ltd",
+            "supplier_gstin": "06AABCA1122K1Z3",
+            "supplier_invoice_no": "AB-901",
+            "discount_mode": "BEFORE_TAX",
+            "discount_amount": 50.0,
+            "additional_charges": 100.0,
+            "additional_charge_gst_rate": 18.0,
+            "items": [{"product_id": prod["id"], "qty": 10, "unit_price": 150.0, "discount_pct": 10.0, "gst_rate": 18.0, "batch_no": "B-02"}],
+        }, token=tok)
+        self.assertTrue(pi1["purchase_number"].startswith("PI-"))
+        _, prods_now = self.req("GET", "/api/products", token=tok)
+        p_row = [x for x in prods_now["products"] if x["id"] == prod["id"]][0]
+        self.assertEqual(p_row["stock_qty"], 35)
+
+        _, pout = self.req("POST", "/api/payments-out", {
+            "supplier_id": sup["id"],
+            "supplier_name": "Alpine Bottles Ltd",
+            "payment_mode": "UPI",
+            "allocations": [{"purchase_id": pi1["id"], "amount_applied": 1000.0, "discount_applied": 50.0}],
+        }, token=tok)
+        self.assertTrue(pout["payment_number"].startswith("POUT-"))
+        _, pur_list = self.req("GET", "/api/purchases", token=tok)
+        pi1_row = [x for x in pur_list["purchases"] if x["id"] == pi1["id"]][0]
+        self.assertEqual(pi1_row["payment_status"], "PARTIAL")
+
+        del_po_code, _ = self.req("DELETE", f"/api/payments-out/{pout['id']}", token=tok)
+        self.assertEqual(del_po_code, 200)
+        _, pur_rev = self.req("GET", "/api/purchases", token=tok)
+        pi1_rev = [x for x in pur_rev["purchases"] if x["id"] == pi1["id"]][0]
+        self.assertEqual(pi1_rev["payment_status"], "UNPAID")
+
+        # 4. Purchase Return (deducts stock + delete restores), Debit Note, Purchase Order -> Convert
+        _, pr = self.req("POST", "/api/purchase-returns", {
+            "supplier_id": sup["id"],
+            "supplier_name": "Alpine Bottles Ltd",
+            "linked_purchase_id": pi1["id"],
+            "items": [{"product_id": prod["id"], "item_name": prod["sku"], "qty": 4, "unit_price": 150.0, "gst_rate": 18.0}],
+        }, token=tok)
+        self.assertTrue(pr["voucher_number"].startswith("PR-"))
+        _, pub_pr = self.req("GET", f"/api/public/purchase-vouchers/{pr['public_token']}")
+        self.assertEqual(pub_pr["voucher"]["voucher_number"], pr["voucher_number"])
+        _, prods_pr = self.req("GET", "/api/products", token=tok)
+        self.assertEqual([x for x in prods_pr["products"] if x["id"] == prod["id"]][0]["stock_qty"], 31)
+        self.req("DELETE", f"/api/purchase-returns/{pr['id']}", token=tok)
+        _, prods_pr_del = self.req("GET", "/api/products", token=tok)
+        self.assertEqual([x for x in prods_pr_del["products"] if x["id"] == prod["id"]][0]["stock_qty"], 35)
+
+        _, dn = self.req("POST", "/api/debit-notes", {
+            "supplier_name": "Alpine Bottles Ltd",
+            "linked_purchase_id": pi1["id"],
+            "items": [{"item_name": "Shortage claim", "qty": 1, "unit_price": 200.0, "gst_rate": 18.0}],
+        }, token=tok)
+        self.assertTrue(dn["voucher_number"].startswith("DN-"))
+
+        _, po = self.req("POST", "/api/purchase-orders", {
+            "supplier_id": sup["id"],
+            "supplier_name": "Alpine Bottles Ltd",
+            "validity_days": 30,
+            "items": [{"product_id": prod["id"], "item_name": "Preform 500ml", "qty": 5, "unit_price": 150.0, "gst_rate": 18.0}],
+        }, token=tok)
+        self.assertTrue(po["voucher_number"].startswith("PO-"))
+        _, po_conv = self.req("POST", f"/api/purchase-orders/{po['id']}/convert", {}, token=tok)
+        self.assertTrue(po_conv["purchase_number"].startswith("PI-"))
+
+        # 5. Itemized Expense With GST + ITC Eligibility + Edit
+        _, exp = self.req("POST", "/api/expenses", {
+            "category": "Transport & Freight",
+            "with_gst": True,
+            "party_name": "Swift Cargo",
+            "itc_eligibility": "ELIGIBLE",
+            "items": [{"item_name": "Linehaul Freight", "qty": 1, "unit_price": 1000.0, "gst_rate": 18.0}],
+        }, token=tok)
+        self.assertAlmostEqual(exp["total_amount"], 1180.0, places=2)
+        upd_exp_code, _ = self.req("PUT", f"/api/expenses/{exp['id']}", {
+            "category": "Transport & Freight",
+            "with_gst": True,
+            "itc_eligibility": "INELIGIBLE",
+            "items": [{"item_name": "Linehaul Freight", "qty": 1, "unit_price": 500.0, "gst_rate": 18.0}],
+        }, token=tok)
+        self.assertEqual(upd_exp_code, 200)
+
 
 if __name__ == "__main__":
     unittest.main()

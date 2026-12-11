@@ -138,38 +138,72 @@ def handle_client_post(handler, conn: sqlite3.Connection, user: dict, path: str,
     return True
 
 
+def _extract_product_fields(body: dict) -> dict:
+    item_type = (body.get("item_type") or "PRODUCT").strip().upper()
+    if item_type not in ("PRODUCT", "SERVICE"):
+        item_type = "PRODUCT"
+    selling_price = float(body.get("selling_price") or body.get("b2c_price") or body.get("b2b_price") or 0)
+    wholesale_price = float(body.get("wholesale_price") or body.get("b2b_price") or selling_price)
+    purchase_price = float(body.get("purchase_price") or 0)
+    disc_type = (body.get("discount_type") or "PERCENT").upper()
+    if disc_type not in ("PERCENT", "FLAT"):
+        disc_type = "PERCENT"
+    return {
+        "sku": (body.get("sku") or "").strip(),
+        "name": (body.get("name") or "").strip(),
+        "item_type": item_type,
+        "description": body.get("description") or "",
+        "category": body.get("category") or "General",
+        "unit": body.get("unit") or "Unit",
+        "secondary_unit": body.get("secondary_unit") or "",
+        "conversion_rate": float(body.get("conversion_rate") or 1),
+        "hsn_code": body.get("hsn_code") or "",
+        "b2b_price": wholesale_price,
+        "b2c_price": selling_price,
+        "purchase_price": purchase_price,
+        "sales_tax_inclusive": 1 if body.get("sales_tax_inclusive") else 0,
+        "purchase_tax_inclusive": 1 if body.get("purchase_tax_inclusive") else 0,
+        "gst_rate": float(body.get("gst_rate") or 0),
+        "discount_type": disc_type,
+        "discount_value": float(body.get("discount_value") or 0),
+        "delivery_cost": float(body.get("delivery_cost") or 0),
+        "low_stock_threshold": int(body.get("low_stock_threshold") if body.get("low_stock_threshold") is not None else 10),
+        "enable_low_stock_alert": 1 if body.get("enable_low_stock_alert", True) else 0,
+        "enable_batching": 1 if body.get("enable_batching") else 0,
+        "batch_no": (body.get("batch_no") or "").strip(),
+        "expiry_date": (body.get("expiry_date") or "").strip(),
+        "mfg_date": (body.get("mfg_date") or "").strip(),
+        "wholesale_min_qty": int(body.get("wholesale_min_qty") or 0),
+    }
+
+
 def handle_admin_post(handler, conn: sqlite3.Connection, user: dict, path: str, body: dict) -> bool:
     if path == "/api/products":
         if not authorize(handler, user, "inventory"):
             return True
-        sku = (body.get("sku") or "").strip()
-        name = (body.get("name") or "").strip()
+        f = _extract_product_fields(body)
+        sku = f["sku"]
+        name = f["name"]
         if not sku or not name:
             handler.send_json({"error": "SKU and Product Name are required"}, 400)
             return True
-        qty = int(body.get("stock_qty") or 0)
-        selling_price = float(body.get("selling_price") or body.get("b2c_price") or body.get("b2b_price") or 0)
-        wholesale_price = float(body.get("wholesale_price") or body.get("b2b_price") or selling_price)
+        qty = int(body.get("stock_qty") or 0) if f["item_type"] == "PRODUCT" else 0
         now = now_iso()
         try:
             cur = conn.execute(
-                """INSERT INTO products(sku, name, description, category, unit, hsn_code, b2b_price, b2c_price, gst_rate, delivery_cost, stock_qty, reserved_qty, low_stock_threshold, created_at, updated_at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)""",
+                """INSERT INTO products(
+                       sku, name, item_type, description, category, unit, secondary_unit, conversion_rate,
+                       hsn_code, b2b_price, b2c_price, purchase_price, sales_tax_inclusive, purchase_tax_inclusive,
+                       gst_rate, discount_type, discount_value, delivery_cost, stock_qty, reserved_qty,
+                       low_stock_threshold, enable_low_stock_alert, enable_batching, batch_no, expiry_date, mfg_date,
+                       wholesale_min_qty, created_at, updated_at
+                   ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
-                    sku,
-                    name,
-                    body.get("description") or "",
-                    body.get("category") or "General",
-                    body.get("unit") or "Unit",
-                    body.get("hsn_code") or "",
-                    wholesale_price,
-                    selling_price,
-                    float(body.get("gst_rate") or 0),
-                    float(body.get("delivery_cost") or 0),
-                    qty,
-                    int(body.get("low_stock_threshold") or 10),
-                    now,
-                    now,
+                    sku, name, f["item_type"], f["description"], f["category"], f["unit"], f["secondary_unit"],
+                    f["conversion_rate"], f["hsn_code"], f["b2b_price"], f["b2c_price"], f["purchase_price"],
+                    f["sales_tax_inclusive"], f["purchase_tax_inclusive"], f["gst_rate"], f["discount_type"],
+                    f["discount_value"], f["delivery_cost"], qty, f["low_stock_threshold"], f["enable_low_stock_alert"],
+                    f["enable_batching"], f["batch_no"], f["expiry_date"], f["mfg_date"], f["wholesale_min_qty"], now, now,
                 ),
             )
             pid = cur.lastrowid
@@ -188,8 +222,12 @@ def handle_admin_post(handler, conn: sqlite3.Connection, user: dict, path: str, 
         if not authorize(handler, user, "inventory"):
             return True
         pid = int(path.split("/")[3])
-        delta = int(body.get("qty_delta") or 0)
-        note = body.get("note") or "Manual stock update"
+        if body.get("mode") in ("ADD", "REDUCE"):
+            raw_qty = abs(int(body.get("qty") or 0))
+            delta = raw_qty if body["mode"] == "ADD" else -raw_qty
+        else:
+            delta = int(body.get("qty_delta") or 0)
+        note = (body.get("note") or body.get("remarks") or "Manual stock update").strip()
         conn.execute("BEGIN IMMEDIATE")
         try:
             prod = conn.execute("SELECT * FROM products WHERE id = ?", (pid,)).fetchone()
@@ -317,25 +355,38 @@ def handle_put(handler, conn: sqlite3.Connection, user: dict, path: str, body: d
         if not authorize(handler, user, "inventory"):
             return True
         pid = int(path.split("/")[3])
-        selling_price = float(body.get("selling_price") or body.get("b2c_price") or body.get("b2b_price") or 0)
-        wholesale_price = float(body.get("wholesale_price") or body.get("b2b_price") or selling_price)
+        f = _extract_product_fields(body)
+        if not f["name"]:
+            handler.send_json({"error": "Product Name is required"}, 400)
+            return True
         conn.execute(
-            """UPDATE products SET name=?, description=?, category=?, unit=?, hsn_code=?, b2b_price=?, b2c_price=?, gst_rate=?, delivery_cost=?, low_stock_threshold=?, updated_at=? WHERE id=?""",
+            """UPDATE products SET
+                   name=?, item_type=?, description=?, category=?, unit=?, secondary_unit=?, conversion_rate=?,
+                   hsn_code=?, b2b_price=?, b2c_price=?, purchase_price=?, sales_tax_inclusive=?, purchase_tax_inclusive=?,
+                   gst_rate=?, discount_type=?, discount_value=?, delivery_cost=?, low_stock_threshold=?,
+                   enable_low_stock_alert=?, enable_batching=?, batch_no=?, expiry_date=?, mfg_date=?,
+                   wholesale_min_qty=?, updated_at=?
+               WHERE id=?""",
             (
-                body.get("name"),
-                body.get("description") or "",
-                body.get("category") or "General",
-                body.get("unit") or "Unit",
-                body.get("hsn_code") or "",
-                wholesale_price,
-                selling_price,
-                float(body.get("gst_rate") or 0),
-                float(body.get("delivery_cost") or 0),
-                int(body.get("low_stock_threshold") or 10),
-                now_iso(),
-                pid,
+                f["name"], f["item_type"], f["description"], f["category"], f["unit"], f["secondary_unit"],
+                f["conversion_rate"], f["hsn_code"], f["b2b_price"], f["b2c_price"], f["purchase_price"],
+                f["sales_tax_inclusive"], f["purchase_tax_inclusive"], f["gst_rate"], f["discount_type"],
+                f["discount_value"], f["delivery_cost"], f["low_stock_threshold"], f["enable_low_stock_alert"],
+                f["enable_batching"], f["batch_no"], f["expiry_date"], f["mfg_date"], f["wholesale_min_qty"],
+                now_iso(), pid,
             ),
         )
+        handler.send_json({"ok": True})
+        return True
+    return False
+
+
+def handle_delete(handler, conn: sqlite3.Connection, user: dict, path: str) -> bool:
+    if path.startswith("/api/products/") and len(path.strip("/").split("/")) == 3:
+        if not authorize(handler, user, "inventory"):
+            return True
+        pid = int(path.split("/")[3])
+        conn.execute("UPDATE products SET is_active = 0, updated_at = ? WHERE id = ?", (now_iso(), pid))
         handler.send_json({"ok": True})
         return True
     return False
