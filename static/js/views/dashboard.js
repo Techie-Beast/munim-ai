@@ -264,10 +264,10 @@ export function renderDashboard() {
         <div class="ov-value">${maskINR(d.to_pay, hidden)}</div>
         <div class="ov-sub">Purchases: ${maskINR(d.purchase_total || 0, hidden)} • Expenses: ${maskINR(d.expense_total || 0, hidden)}</div>
       </div>
-      <div class="ov-card ov-bank" onclick="${hasPerm("reports") ? `switchTab('reports')` : hasPerm("view_sales") ? `state.billPaymentFilter='PAID';switchTab('bills')` : ""}">
-        <div class="ov-label">🏛 Total Collected (${bills.length || d.total_bills || 0} invoices)</div>
-        <div class="ov-value">${maskINR(totalCollected, hidden)}</div>
-        <div class="ov-sub">${paidCount} paid • ${partialCount} partial</div>
+      <div class="ov-card ov-bank" onclick="${hasPerm("reports") || hasPerm("sales") ? `switchTab('cash_bank')` : hasPerm("view_sales") ? `state.billPaymentFilter='PAID';switchTab('bills')` : ""}">
+        <div class="ov-label">🏛 Cash &amp; Bank (${paidCount} paid • ${bills.length || d.total_bills || 0} bills)</div>
+        <div class="ov-value">${maskINR(state.cashBank?.total_balance ?? totalCollected, hidden)}</div>
+        <div class="ov-sub">Collected: ${maskINR(totalCollected, hidden)} • Click for Cash &amp; Bank →</div>
       </div>
     </div>
 

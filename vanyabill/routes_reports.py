@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import csv
 import io
+import json
 import sqlite3
+from collections import defaultdict
 from datetime import datetime, timedelta
 
 from vanyabill.auth import authorize, has_permission
@@ -17,6 +19,9 @@ ALLOWED_SETTINGS = {
     "enable_einvoicing", "enable_tds", "enable_tcs", "signature_data",
     "bank_account_name", "bank_ifsc", "bank_account_no", "bank_name", "upi_id", "terms_conditions",
     "invoice_prefix", "default_due_days", "show_roadmap_modules", "gemini_api_key",
+    "invoice_theme", "invoice_theme_color", "invoice_print_options_json",
+    "thermal_template", "thermal_paper_size", "barcode_label_size",
+    "reminder_config_json", "ca_sharing_json", "pos_settings_json",
 }
 
 
@@ -144,6 +149,138 @@ def handle_get(handler, conn: sqlite3.Connection, user: dict, path: str, qs: dic
         collected_total = sum(float(b.get("amount_received") or 0) for b in bills)
         pending_total = sum(max(0.0, float(b.get("grand_total") or 0) - float(b.get("amount_received") or 0)) for b in bills)
 
+        sales_vouchers = rows_to_list(
+            conn.execute(
+                "SELECT * FROM sales_vouchers WHERE voucher_date >= ? AND voucher_date <= ? ORDER BY voucher_date DESC, id DESC",
+                (start_dt, end_dt),
+            ).fetchall()
+        )
+        purchase_vouchers = rows_to_list(
+            conn.execute(
+                "SELECT * FROM purchase_vouchers WHERE voucher_date >= ? AND voucher_date <= ? ORDER BY voucher_date DESC, id DESC",
+                (start_dt, end_dt),
+            ).fetchall()
+        )
+        payments_in = rows_to_list(
+            conn.execute(
+                "SELECT * FROM payments_in WHERE payment_date >= ? AND payment_date <= ? ORDER BY payment_date DESC, id DESC",
+                (start_dt, end_dt),
+            ).fetchall()
+        )
+        payments_out = rows_to_list(
+            conn.execute(
+                "SELECT * FROM payments_out WHERE payment_date >= ? AND payment_date <= ? ORDER BY payment_date DESC, id DESC",
+                (start_dt, end_dt),
+            ).fetchall()
+        )
+
+        # HSN-wise summary across period bills
+        hsn_buckets: dict[str, dict] = {}
+        bill_cogs: dict[int, float] = defaultdict(float)
+        if bills:
+            bill_ids = [b["id"] for b in bills]
+            b_items = rows_to_list(
+                conn.execute(
+                    f"""SELECT bi.*, COALESCE(NULLIF(p.purchase_price, 0), p.b2b_price, p.b2c_price, 0) AS ref_cost
+                        FROM bill_items bi LEFT JOIN products p ON p.id = bi.product_id
+                        WHERE bi.bill_id IN ({','.join(['?'] * len(bill_ids))})""",
+                    bill_ids,
+                ).fetchall()
+            )
+            bill_map = {int(b["id"]): b for b in bills}
+            for bi in b_items:
+                bid = int(bi["bill_id"])
+                bill_cogs[bid] += round(float(bi.get("ref_cost") or 0) * float(bi.get("qty") or 0), 2)
+                b_parent = bill_map.get(bid, {})
+                hsn = (bi.get("hsn_code") or "UNCLASSIFIED").strip() or "UNCLASSIFIED"
+                rate = round(float(bi.get("gst_rate") or 0), 2)
+                key = f"{hsn}|{rate}"
+                bucket = hsn_buckets.setdefault(key, {"hsn_code": hsn, "description": bi.get("item_name") or "", "gst_rate": rate, "qty": 0, "taxable": 0.0, "cgst": 0.0, "sgst": 0.0, "igst": 0.0, "total": 0.0})
+                qty = float(bi.get("qty") or 0)
+                gst_amt = round(float(bi.get("gst_amount") or 0), 2)
+                taxable = round(float(bi.get("line_total") or 0) - gst_amt, 2)
+                is_inter = float(b_parent.get("igst_total") or 0) > 0
+                bucket["qty"] += qty
+                bucket["taxable"] += taxable
+                bucket["cgst"] += 0.0 if is_inter else round(gst_amt / 2.0, 2)
+                bucket["sgst"] += 0.0 if is_inter else round(gst_amt - gst_amt / 2.0, 2)
+                bucket["igst"] += gst_amt if is_inter else 0.0
+                bucket["total"] += round(float(bi.get("line_total") or 0), 2)
+
+        sales_ret_cn = [v for v in sales_vouchers if v["voucher_type"] in ("SALES_RETURN", "CREDIT_NOTE")]
+        purch_ret_dn = [v for v in purchase_vouchers if v["voucher_type"] in ("PURCHASE_RETURN", "DEBIT_NOTE")]
+
+        if export_fmt == "gstr1_json":
+            gstr1_payload = {
+                "gstin": (conn.execute("SELECT value FROM settings WHERE key='business_gstin'").fetchone() or {"value": ""})["value"],
+                "period": f"{start_dt}_to_{end_dt}",
+                "b2b": [
+                    {"ctin": b["customer_gstin"], "inum": b["bill_number"], "idt": b["bill_date"], "val": round(b["grand_total"], 2), "pos": b["customer_state"], "txval": round(b["subtotal"], 2), "igst": round(b.get("igst_total") or 0, 2), "cgst": round(b.get("cgst_total") or 0, 2), "sgst": round(b.get("sgst_total") or 0, 2)}
+                    for b in bills if b["bill_type"] == "B2B" and (b.get("customer_gstin") or "").strip()
+                ],
+                "b2c": [{"inum": b["bill_number"], "idt": b["bill_date"], "pos": b["customer_state"], "txval": round(b["subtotal"], 2), "gst": round(b["gst_total"], 2), "val": round(b["grand_total"], 2)} for b in bills if b["bill_type"] != "B2B"],
+                "cdnr": [{"nt_num": v["voucher_number"], "nt_dt": v["voucher_date"], "party": v["customer_name"], "ctin": v.get("customer_gstin") or "", "val": round(v["grand_total"], 2), "gst": round(v["gst_total"], 2)} for v in sales_ret_cn],
+                "hsn": list(hsn_buckets.values()),
+            }
+            body_bytes = json.dumps(gstr1_payload, indent=2).encode("utf-8")
+            handler.send_response(200)
+            handler.send_header("Content-Type", "application/json; charset=utf-8")
+            handler.send_header("Content-Disposition", f'attachment; filename="gstr1_{start_dt}_to_{end_dt}.json"')
+            handler.send_header("Content-Length", str(len(body_bytes)))
+            handler.end_headers()
+            handler.wfile.write(body_bytes)
+            return True
+
+        sr_total = round(sum(float(v["grand_total"] or 0) for v in sales_ret_cn), 2)
+        sr_gst = round(sum(float(v["gst_total"] or 0) for v in sales_ret_cn), 2)
+        pr_total = round(sum(float(v["grand_total"] or 0) for v in purch_ret_dn), 2)
+        pr_gst = round(sum(float(v["gst_total"] or 0) for v in purch_ret_dn), 2)
+        elig_exp_itc = round(sum(float(e["gst_amount"] or 0) for e in expenses if (e.get("itc_eligibility") or "ELIGIBLE") == "ELIGIBLE"), 2)
+        inelig_exp_itc = round(sum(float(e["gst_amount"] or 0) for e in expenses if (e.get("itc_eligibility") or "ELIGIBLE") != "ELIGIBLE"), 2)
+
+        closing_stock_val = round(conn.execute("SELECT COALESCE(SUM(MAX(0, stock_qty) * CASE WHEN purchase_price > 0 THEN purchase_price ELSE b2c_price END), 0) FROM products").fetchone()[0], 2)
+        total_sales_gross = round(b2b_total + b2c_total, 2)
+        net_tax_payable = round(max(0.0, gst_total - sr_gst), 2)
+        net_tax_receivable = round(purchase_gst_itc + elig_exp_itc - pr_gst, 2)
+        gross_profit = round((total_sales_gross - sr_total) - (purchases_total - pr_total) - net_tax_payable + net_tax_receivable, 2)
+        net_profit = round(gross_profit - expenses_total, 2)
+
+        exp_by_cat: dict[str, float] = defaultdict(float)
+        for e in expenses:
+            exp_by_cat[e["category"]] += round(float(e["total_amount"] or 0), 2)
+
+        from vanyabill.routes_finance import compute_cash_bank_snapshot
+        cb_snap = compute_cash_bank_snapshot(conn)
+        cash_in_hand = round(sum(a["current_balance"] for a in cb_snap["accounts"] if a["account_type"] == "CASH"), 2)
+        cash_in_bank = round(sum(a["current_balance"] for a in cb_snap["accounts"] if a["account_type"] == "BANK"), 2)
+        all_recv = round(conn.execute("SELECT COALESCE(SUM(MAX(0, grand_total - amount_received - COALESCE(settlement_discount, 0))), 0) FROM bills WHERE COALESCE(status, 'ACTIVE') != 'CANCELLED'").fetchone()[0], 2)
+        all_pay = round(conn.execute("SELECT COALESCE(SUM(MAX(0, grand_total - amount_paid - COALESCE(settlement_discount, 0))), 0) FROM purchase_invoices").fetchone()[0], 2)
+
+        daybook = []
+        for b in bills:
+            daybook.append({"date": b["bill_date"], "party_name": b["customer_name"], "txn_type": "Sales Invoice", "txn_no": b["bill_number"], "total_amount": b["grand_total"], "money_in": b["amount_received"], "money_out": 0.0, "balance": max(0.0, round(b["grand_total"] - b["amount_received"], 2))})
+        for pi in payments_in:
+            daybook.append({"date": pi["payment_date"], "party_name": pi["customer_name"], "txn_type": "Payment In", "txn_no": pi["payment_number"], "total_amount": pi["amount_received"], "money_in": pi["amount_received"], "money_out": 0.0, "balance": 0.0})
+        for sv in sales_vouchers:
+            daybook.append({"date": sv["voucher_date"], "party_name": sv["customer_name"], "txn_type": sv["voucher_type"].replace("_", " ").title(), "txn_no": sv["voucher_number"], "total_amount": sv["grand_total"], "money_in": 0.0, "money_out": 0.0, "balance": sv["grand_total"]})
+        for p in purchases:
+            daybook.append({"date": p["purchase_date"], "party_name": p["supplier_name"], "txn_type": "Purchase Invoice", "txn_no": p["purchase_number"], "total_amount": p["grand_total"], "money_in": 0.0, "money_out": p["amount_paid"], "balance": max(0.0, round(p["grand_total"] - p["amount_paid"], 2))})
+        for po in payments_out:
+            daybook.append({"date": po["payment_date"], "party_name": po["supplier_name"], "txn_type": "Payment Out", "txn_no": po["payment_number"], "total_amount": po["amount"], "money_in": 0.0, "money_out": po["amount"], "balance": 0.0})
+        for ex in expenses:
+            daybook.append({"date": ex["expense_date"], "party_name": ex.get("party_name") or ex["category"], "txn_type": "Expense", "txn_no": ex["expense_number"], "total_amount": ex["total_amount"], "money_in": 0.0, "money_out": ex["total_amount"] if ex["payment_status"] != "UNPAID" else 0.0, "balance": ex["total_amount"] if ex["payment_status"] == "UNPAID" else 0.0})
+        daybook.sort(key=lambda x: str(x["date"] or ""), reverse=True)
+
+        bill_profit = []
+        for b in bills:
+            if b.get("is_historical"):
+                continue
+            cogs = round(bill_cogs.get(int(b["id"]), 0.0), 2)
+            ops = round(float(b.get("delivery_cost") or 0) + float(b.get("label_printing_cost") or 0), 2)
+            sales_ex = round(max(0.0, float(b.get("grand_total") or 0) - float(b.get("gst_total") or 0)), 2)
+            np = round(sales_ex - cogs - ops, 2)
+            bill_profit.append({"id": b["id"], "bill_date": b["bill_date"], "bill_number": b["bill_number"], "customer_name": b["customer_name"], "sales_amount": sales_ex, "cogs_amount": cogs, "operating_costs": ops, "net_profit": np, "margin_pct": round((np / sales_ex * 100.0) if sales_ex > 0 else 0.0, 1)})
+
         handler.send_json({
             "period": period,
             "start_date": start_dt,
@@ -154,7 +291,7 @@ def handle_get(handler, conn: sqlite3.Connection, user: dict, path: str, qs: dic
                 "b2c_count": sum(1 for b in bills if b["bill_type"] == "B2C"),
                 "b2b_revenue": round(b2b_total, 2),
                 "b2c_revenue": round(b2c_total, 2),
-                "total_revenue": round(b2b_total + b2c_total, 2),
+                "total_revenue": total_sales_gross,
                 "collected_total": round(collected_total, 2),
                 "pending_total": round(pending_total, 2),
                 "gst_collected": round(gst_total, 2),
@@ -166,7 +303,7 @@ def handle_get(handler, conn: sqlite3.Connection, user: dict, path: str, qs: dic
                 "expenses_count": len(expenses),
                 "expenses_total": round(expenses_total, 2),
                 "expense_gst_itc": round(expense_gst_itc, 2),
-                "net_gst_liability": round(gst_total - purchase_gst_itc - expense_gst_itc, 2),
+                "net_gst_liability": round(gst_total - purchase_gst_itc - elig_exp_itc, 2),
                 "delivery_billed": round(delivery_total, 2),
                 "label_cost_billed": round(label_billed, 2),
                 "manufacturer_label_spend": round(mfg_total, 2),
@@ -176,6 +313,41 @@ def handle_get(handler, conn: sqlite3.Connection, user: dict, path: str, qs: dic
             "expenses": expenses,
             "stock_movements": ledger,
             "manufacturer_costs": mfg_costs,
+            "gstr1": {
+                "sales": bills,
+                "credit_notes": sales_ret_cn,
+                "debit_notes": purch_ret_dn,
+                "hsn_summary": sorted(hsn_buckets.values(), key=lambda x: x["total"], reverse=True),
+            },
+            "gstr2": {"purchases": purchases, "purchase_returns": purch_ret_dn},
+            "gstr3b": {
+                "outward_taxable": round(sum(float(b["subtotal"] or 0) for b in bills if float(b["gst_total"] or 0) > 0), 2),
+                "outward_gst": round(gst_total, 2),
+                "outward_exempt": round(sum(float(b["subtotal"] or 0) for b in bills if float(b["gst_total"] or 0) <= 0), 2),
+                "interstate_unregistered": round(sum(float(b["grand_total"] or 0) for b in bills if float(b.get("igst_total") or 0) > 0 and not (b.get("customer_gstin") or "").strip()), 2),
+                "itc_available": round(purchase_gst_itc + elig_exp_itc, 2),
+                "itc_ineligible": round(inelig_exp_itc, 2),
+                "net_gst_payable": round(gst_total - sr_gst - purchase_gst_itc - elig_exp_itc + pr_gst, 2),
+            },
+            "profit_loss": {
+                "sales": total_sales_gross,
+                "sales_returns": sr_total,
+                "purchases": round(purchases_total, 2),
+                "purchase_returns": pr_total,
+                "tax_payable": net_tax_payable,
+                "tax_receivable": net_tax_receivable,
+                "closing_stock": closing_stock_val,
+                "gross_profit": gross_profit,
+                "expenses": round(expenses_total, 2),
+                "expenses_by_category": [{"category": k, "amount": round(v, 2)} for k, v in sorted(exp_by_cat.items())],
+                "net_profit": net_profit,
+            },
+            "balance_sheet": {
+                "liabilities": {"accounts_payable": all_pay, "tax_payable": net_tax_payable, "net_income": net_profit, "total": round(all_pay + net_tax_payable + net_profit, 2)},
+                "assets": {"accounts_receivable": all_recv, "inventory": closing_stock_val, "cash_in_hand": cash_in_hand, "cash_in_bank": cash_in_bank, "tax_receivable": max(0.0, net_tax_receivable), "total": round(all_recv + closing_stock_val + cash_in_hand + cash_in_bank + max(0.0, net_tax_receivable), 2)},
+            },
+            "daybook": daybook,
+            "bill_profit": bill_profit,
         })
         return True
 
@@ -390,9 +562,11 @@ def handle_post(handler, conn: sqlite3.Connection, user: dict, path: str, body: 
     if path == "/api/settings":
         if not authorize(handler, user, "settings"):
             return True
+        from vanyabill.routes_finance import log_audit
         for k, v in body.items():
             if k in ALLOWED_SETTINGS:
                 conn.execute("INSERT OR REPLACE INTO settings(key, value) VALUES (?, ?)", (k, str(v)))
+        log_audit(conn, user, "Settings Updated", ", ".join(k for k in body.keys() if k in ALLOWED_SETTINGS))
         handler.send_json({"ok": True})
         return True
 

@@ -10,6 +10,9 @@ import * as purchases from "./views/purchases.js";
 import * as purchaseVouchers from "./views/purchase_vouchers.js";
 import * as expenses from "./views/expenses.js";
 import * as reports from "./views/reports.js";
+import * as cashBank from "./views/cash_bank.js";
+import * as automatedBills from "./views/automated_bills.js";
+import * as pos from "./views/pos.js";
 import * as settings from "./views/settings.js";
 import * as client from "./views/client.js";
 import { clearAuthCache, loadAuthCache, saveAuthCache } from "./offline_db.js";
@@ -199,6 +202,12 @@ export async function loadAll() {
         jobs.push(assign(api("/api/expenses"), (ex) => { state.expenses = ex.expenses || []; }));
         jobs.push(assign(api("/api/manufacturer-costs"), (mc) => { state.mfgCosts = mc.costs || []; }));
       }
+      if (hasPerm("reports") || hasPerm("sales") || hasPerm("purchases") || hasPerm("expenses")) {
+        jobs.push(assign(api("/api/cash-bank"), (cb) => { state.cashBank = cb; }).catch(() => {}));
+      }
+      if (hasPerm("view_sales")) {
+        jobs.push(assign(api("/api/automated-bills"), (ab) => { state.automatedBills = ab.automated_bills || []; }).catch(() => {}));
+      }
       await Promise.all(jobs);
       state.offlineMode = false;
       state.lastSyncedAt = new Date().toISOString();
@@ -247,6 +256,12 @@ export async function switchTab(tab) {
   }
   if (tab === "reports" && !state.report && navigator.onLine && !state.offlineMode) {
     await reports.fetchReport("monthly").catch(() => {});
+  }
+  if (tab === "cash_bank" && navigator.onLine && !state.offlineMode) {
+    await cashBank.loadCashBank().catch(() => {});
+  }
+  if (tab === "automated_bills" && navigator.onLine && !state.offlineMode) {
+    await automatedBills.loadAutomatedBills().catch(() => {});
   }
   renderApp();
 }
@@ -327,6 +342,7 @@ export function openKeyboardShortcutPanel() {
     ["Alt + E", "Record Expense"],
     ["Alt + Y", "Create Party"],
     ["Alt + M", "Create Item"],
+    ["Alt + K", "Open POS Billing"],
   ];
   openModal("Keyboard shortcuts", `<p class="shortcut-panel-hint">Press <kbd>Alt</kbd> to open or close the shortcuts panel.</p><div class="shortcut-panel-list">${shortcuts.map(([keys, label]) => `<div class="shortcut-panel-row"><span>${esc(label)}</span><kbd>${esc(keys)}</kbd></div>`).join("")}</div>`);
 }
@@ -353,6 +369,7 @@ export function handleGlobalShortcut(event) {
     q: hasPerm("sales") ? sales.openCreateQuoteModal : null,
     y: hasPerm("parties") ? parties.openAddCustomerModal : null,
     m: hasPerm("inventory") ? () => inventory.openAddSkuModal(false) : null,
+    k: hasPerm("sales") ? () => switchTab("pos") : null,
   };
   const action = actions[event.key.toLowerCase()];
   if (action) {
@@ -408,13 +425,13 @@ export function renderApp() {
       ${hasPerm("view_sales") ? navGroup("sales", "Sales", "▤", [["bills", "Sales Invoices"], ["quotations", "Quotation / Estimate"], ["payments_in", "Payment In"], ["sales_returns", "Sales Return"], ["credit_notes", "Credit Note"], ["delivery_challans", "Delivery Challan"], ["proforma_invoices", "Proforma Invoice"]]) : ""}
       ${hasPerm("purchases") ? navGroup("purchases", "Purchases", "▧", [["purchases", "Purchase Invoices"], ["payments_out", "Payment Out"], ["purchase_returns", "Purchase Return"], ["debit_notes", "Debit Note"], ["purchase_orders", "Purchase Orders"]]) : ""}
       ${hasPerm("expenses") ? directItem("expenses", "Expenses", "▤") : ""}
+      ${hasPerm("reports") || hasPerm("sales") || hasPerm("purchases") ? directItem("cash_bank", "Cash & Bank", "▣") : ""}
+      ${hasPerm("view_sales") ? directItem("automated_bills", "Automated Bills", "◷") : ""}
+      ${hasPerm("sales") ? directItem("pos", "POS Billing", "▤") : ""}
       ${hasPerm("reports") ? directItem("reports", "Reports", "▥") : ""}
       ${showRoadmap ? `
         <div class="nav-section">COMING SOON / ROADMAP</div>
-        ${directItem("module_cash_bank", "Cash & Bank", "▣")}
         ${directItem("module_einvoice", "E-Invoicing", "▤")}
-        ${directItem("module_automated_bills", "Automated Bills", "◷")}
-        ${directItem("module_pos", "POS Billing", "▣")}
         ${directItem("module_sms", "SMS Marketing", "▣")}` : ""}
       <div class="nav-section">WORKFLOWS</div>
       ${hasPerm("sales") || hasPerm("inventory") ? directItem("orders", "Client Orders", "♧", pendingCount) : ""}
@@ -450,6 +467,9 @@ export function renderApp() {
     else if (state.tab === "proforma_invoices") bodyHTML = salesVouchers.renderVoucherRegister("PROFORMA");
     else if (state.tab === "mfg_costs") bodyHTML = reports.renderMfgCosts();
     else if (state.tab === "reports") bodyHTML = reports.renderReports();
+    else if (state.tab === "cash_bank") bodyHTML = cashBank.renderCashBank();
+    else if (state.tab === "automated_bills") bodyHTML = automatedBills.renderAutomatedBills();
+    else if (state.tab === "pos") bodyHTML = pos.renderPosBilling();
     else if (state.tab === "customers") bodyHTML = parties.renderCustomers();
     else if (state.tab === "shared_ledger") bodyHTML = parties.renderSharedLedger();
     else if (state.tab === "settings") bodyHTML = settings.renderSettings();
@@ -580,6 +600,9 @@ Object.assign(window, {
   ...purchaseVouchers,
   ...expenses,
   ...reports,
+  ...cashBank,
+  ...automatedBills,
+  ...pos,
   ...settings,
   ...client,
   ...sync,

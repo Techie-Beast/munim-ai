@@ -1,4 +1,4 @@
-const CACHE_NAME = "billeez-shell-v9";
+const CACHE_NAME = "billeez-shell-v10";
 const SHELL_ASSETS = [
   "/",
   "/index.html",
@@ -20,8 +20,11 @@ const SHELL_ASSETS = [
   "/js/views/inventory.js",
   "/js/views/parties.js",
   "/js/views/reports.js",
+  "/js/views/cash_bank.js",
+  "/js/views/automated_bills.js",
+  "/js/views/pos.js",
   "/js/views/settings.js",
-  "/js/views/client.js"
+  "/js/views/client.js",
 ];
 
 self.addEventListener("install", (event) => {

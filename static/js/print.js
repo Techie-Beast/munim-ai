@@ -49,7 +49,10 @@ export function renderPrintableBillHTML(bill, biz, internal = false) {
     .join("");
 
   const fullAddr = [biz.business_address, biz.business_city, biz.business_state, biz.business_pincode].filter(Boolean).join(", ");
-  const sigImg = biz.signature_data
+  let pOpts = { show_party_balance: true, show_hsn: true, show_phone: true, show_signature: true, show_bank: true, show_qr: true };
+  try { pOpts = { ...pOpts, ...JSON.parse(biz.invoice_print_options_json || "{}") }; } catch {}
+  const themeAccent = biz.invoice_theme_color || "#0369a1";
+  const sigImg = biz.signature_data && pOpts.show_signature !== false
     ? `<img src="${biz.signature_data}" alt="Signature" style="max-height:52px;display:block;margin:4px 0 4px auto;" />`
     : `<div style="height:40px;"></div>`;
   const totalQty = (bill.items || []).reduce((acc, i) => acc + Number(i.qty || 0), 0);
@@ -90,10 +93,10 @@ export function renderPrintableBillHTML(bill, biz, internal = false) {
         <div style="display:flex;align-items:center;gap:18px;margin-bottom:14px;">
           <div style="width:60px;height:60px;border-radius:50%;border:2px solid #0f172a;display:flex;align-items:center;justify-content:center;font-weight:800;font-size:18px;flex-shrink:0;">VT</div>
           <div>
-            <h2 style="margin:0;color:#0369a1;font-size:22px;">${esc(biz.business_name || "Vanya Traders")}</h2>
+            <h2 style="margin:0;color:${esc(themeAccent)};font-size:22px;">${esc(biz.business_name || "Vanya Traders")}</h2>
             <div style="font-size:12px;color:#334155;margin-top:2px;">${esc(fullAddr)}</div>
             <div style="font-size:12px;color:#0f172a;margin-top:2px;">
-              <strong>Mobile:</strong> ${esc(biz.business_phone || "")} &nbsp;&nbsp;
+              ${pOpts.show_phone !== false ? `<strong>Mobile:</strong> ${esc(biz.business_phone || "")} &nbsp;&nbsp;` : ""}
               ${biz.business_gstin ? `<strong>GSTIN:</strong> ${esc(biz.business_gstin)} &nbsp;&nbsp;` : ""}
               ${biz.business_pan ? `<strong>PAN Number:</strong> ${esc(biz.business_pan)}` : ""}
             </div>
@@ -101,7 +104,7 @@ export function renderPrintableBillHTML(bill, biz, internal = false) {
           </div>
         </div>
 
-        <div style="border-top:4px solid #0369a1;background:#e2e8f0;padding:8px 14px;display:flex;justify-content:space-between;font-size:12.5px;margin-bottom:14px;">
+        <div style="border-top:4px solid ${esc(themeAccent)};background:#e2e8f0;padding:8px 14px;display:flex;justify-content:space-between;font-size:12.5px;margin-bottom:14px;">
           <div><strong>Invoice No.:</strong> ${esc(bill.bill_number)} <span class="badge ${bill.bill_type === "B2B" ? "badge-b2b" : "badge-b2c"}" style="margin-left:6px;">${esc(bill.bill_type)}</span></div>
           <div><strong>Invoice Date:</strong> ${esc(bill.bill_date)}</div>
         </div>
@@ -124,13 +127,13 @@ export function renderPrintableBillHTML(bill, biz, internal = false) {
           </div>
         </div>
 
-        <div class="table-wrap"><table style="border-top:2px solid #0369a1;border-bottom:2px solid #0369a1;">
+        <div class="table-wrap"><table style="border-top:2px solid ${esc(themeAccent)};border-bottom:2px solid ${esc(themeAccent)};">
           <thead>
             <tr><th>ITEMS</th><th class="num">QTY.</th><th class="num">RATE</th><th class="num">TAX</th><th class="num">AMOUNT</th></tr>
           </thead>
           <tbody>
             ${taxRows}
-            <tr style="border-top:2px solid #0369a1;font-weight:700;background:#f8fafc;">
+            <tr style="border-top:2px solid ${esc(themeAccent)};font-weight:700;background:#f8fafc;">
               <td>SUBTOTAL</td>
               <td class="num">${totalQty}</td>
               <td></td>
@@ -142,19 +145,21 @@ export function renderPrintableBillHTML(bill, biz, internal = false) {
 
         <div class="doc-footer-grid">
           <div style="font-size:12px;">
-            <div style="font-weight:700;margin-bottom:4px;">BANK DETAILS</div>
-            <table style="width:100%;font-size:12px;">
-              <tr><td style="border:none;padding:2px 0;color:#475569;">Name:</td><td style="border:none;padding:2px 0;">${esc(biz.bank_account_name || biz.business_name || "Vanya Traders")}</td></tr>
-              <tr><td style="border:none;padding:2px 0;color:#475569;">IFSC Code:</td><td style="border:none;padding:2px 0;">${esc(biz.bank_ifsc || "HDFC0003465")}</td></tr>
-              <tr><td style="border:none;padding:2px 0;color:#475569;">Account No:</td><td style="border:none;padding:2px 0;">${esc(biz.bank_account_no || "50200095425586")}</td></tr>
-              <tr><td style="border:none;padding:2px 0;color:#475569;">Bank:</td><td style="border:none;padding:2px 0;">${esc(biz.bank_name || "BHOPANI")}</td></tr>
-            </table>
-            <div style="margin-top:12px;">
-              <div style="font-weight:700;">PAYMENT QR CODE / UPI</div>
-              <div style="color:#475569;margin-top:2px;">UPI ID: <strong>${esc(biz.upi_id || "8510802777@hdfcbank")}</strong></div>
-              <div style="font-size:11px;color:#64748b;">PhonePe • GPay • Paytm • UPI</div>
-              <div style="font-size:10.5px;color:#64748b;word-break:break-all;margin-top:2px;">${esc(upiStr)}</div>
-            </div>
+            ${pOpts.show_bank !== false ? `
+              <div style="font-weight:700;margin-bottom:4px;">BANK DETAILS</div>
+              <table style="width:100%;font-size:12px;">
+                <tr><td style="border:none;padding:2px 0;color:#475569;">Name:</td><td style="border:none;padding:2px 0;">${esc(biz.bank_account_name || biz.business_name || "Vanya Traders")}</td></tr>
+                <tr><td style="border:none;padding:2px 0;color:#475569;">IFSC Code:</td><td style="border:none;padding:2px 0;">${esc(biz.bank_ifsc || "HDFC0003465")}</td></tr>
+                <tr><td style="border:none;padding:2px 0;color:#475569;">Account No:</td><td style="border:none;padding:2px 0;">${esc(biz.bank_account_no || "50200095425586")}</td></tr>
+                <tr><td style="border:none;padding:2px 0;color:#475569;">Bank:</td><td style="border:none;padding:2px 0;">${esc(biz.bank_name || "BHOPANI")}</td></tr>
+              </table>` : ""}
+            ${pOpts.show_qr !== false ? `
+              <div style="margin-top:12px;">
+                <div style="font-weight:700;">PAYMENT QR CODE / UPI</div>
+                <div style="color:#475569;margin-top:2px;">UPI ID: <strong>${esc(biz.upi_id || "8510802777@hdfcbank")}</strong></div>
+                <div style="font-size:11px;color:#64748b;">PhonePe • GPay • Paytm • UPI</div>
+                <div style="font-size:10.5px;color:#64748b;word-break:break-all;margin-top:2px;">${esc(upiStr)}</div>
+              </div>` : ""}
             <div style="margin-top:12px;">
               <div style="font-weight:700;margin-bottom:3px;">TERMS AND CONDITIONS</div>
               <div style="color:#334155;">${termsLines}</div>

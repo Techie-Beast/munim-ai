@@ -593,6 +593,69 @@ class TestVanyaBill(unittest.TestCase):
         allowed_code, _ = self.req("POST", "/api/auth/login", {"username": "client1", "password": "client123"})
         self.assertEqual(allowed_code, 200)
 
+    def test_phase3c_cash_bank_autobills_reports_pos_settings(self):
+        code, adm = self.req("POST", "/api/auth/login", {"username": "admin", "password": "newpass123"})
+        if code != 200:
+            code, adm = self.req("POST", "/api/auth/login", {"username": "admin", "password": "admin123"})
+        self.assertEqual(code, 200)
+        tok = adm["token"]
+        _, prods = self.req("GET", "/api/products", token=tok)
+        prod = prods["products"][0]
+
+        # 1. Cash & Bank: accounts, Adjust Money (Add/Reduce), Transfer validation & Contra
+        _, cb0 = self.req("GET", "/api/cash-bank", token=tok)
+        self.assertGreaterEqual(len(cb0["accounts"]), 2)
+        cash_acc0 = [a for a in cb0["accounts"] if a["account_type"] == "CASH"][0]
+        bank_acc0 = [a for a in cb0["accounts"] if a["account_type"] == "BANK"][0]
+        cash_id, bank_id = cash_acc0["id"], bank_acc0["id"]
+
+        adj_code, _ = self.req("POST", "/api/cash-bank/adjust", {"account_id": cash_id, "direction": "ADD", "amount": 5000.0, "notes": "Opening cash float"}, token=tok)
+        self.assertEqual(adj_code, 201)
+        same_tr_code, _ = self.req("POST", "/api/cash-bank/transfer", {"from_account_id": cash_id, "to_account_id": cash_id, "amount": 500.0}, token=tok)
+        self.assertEqual(same_tr_code, 400)
+        tr_code, _ = self.req("POST", "/api/cash-bank/transfer", {"from_account_id": cash_id, "to_account_id": bank_id, "amount": 1500.0, "notes": "Bank deposit"}, token=tok)
+        self.assertEqual(tr_code, 201)
+        _, cb1 = self.req("GET", "/api/cash-bank", token=tok)
+        cash_bal = [a["current_balance"] for a in cb1["accounts"] if a["id"] == cash_id][0]
+        bank_bal = [a["current_balance"] for a in cb1["accounts"] if a["id"] == bank_id][0]
+        self.assertAlmostEqual(cash_bal - cash_acc0["current_balance"], 3500.0, places=2)
+        self.assertAlmostEqual(bank_bal - bank_acc0["current_balance"], 1500.0, places=2)
+
+        # 2. Automated Bills: create schedule + pause/resume + generate real Sales Invoice now
+        ab_code, ab = self.req("POST", "/api/automated-bills", {
+            "schedule_name": "Monthly Hotel Supply",
+            "customer_name": "Auto Supply Buyer",
+            "repeat_every_n": 1,
+            "repeat_unit": "Months",
+            "payment_terms_days": 7,
+            "items": [{"product_id": prod["id"], "qty": 3, "unit_price": 200.0, "gst_rate": 18.0}],
+        }, token=tok)
+        self.assertEqual(ab_code, 201)
+        gen_code, gen = self.req("POST", f"/api/automated-bills/{ab['id']}/generate", {}, token=tok)
+        self.assertEqual(gen_code, 200)
+        self.assertTrue(gen["bill_number"].startswith("VT/"))
+        _, abs_list = self.req("GET", "/api/automated-bills", token=tok)
+        ab_row = [x for x in abs_list["automated_bills"] if x["id"] == ab["id"]][0]
+        self.assertEqual(ab_row["generated_count"], 1)
+
+        # 3. Reports suite: GSTR-1 / GSTR-2 / GSTR-3B / P&L / Balance Sheet / Daybook / Bill Profit / HSN + GSTR-1 JSON download
+        _, rep = self.req("GET", "/api/reports?period=all", token=tok)
+        for key in ("gstr1", "gstr2", "gstr3b", "profit_loss", "balance_sheet", "daybook", "bill_profit"):
+            self.assertIn(key, rep)
+        self.assertGreaterEqual(len(rep["gstr1"]["sales"]), 1)
+        self.assertGreaterEqual(len(rep["daybook"]), 1)
+
+        # 4. Settings: Print Themes, Reminders, CA Sharing & Audit Activity Logs
+        s_code, _ = self.req("POST", "/api/settings", {
+            "invoice_theme": "Luxury",
+            "invoice_theme_color": "#0f766e",
+            "thermal_paper_size": "3 Inch",
+            "pos_settings_json": '{"hide_customer":false,"fully_paid":true,"round_off":true,"hide_mrp":false,"printer_type":"Thermal (3 Inch)"}',
+        }, token=tok)
+        self.assertEqual(s_code, 200)
+        _, alogs = self.req("GET", "/api/audit-logs", token=tok)
+        self.assertGreaterEqual(len(alogs["logs"]), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

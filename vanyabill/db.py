@@ -732,6 +732,81 @@ def init_db() -> None:
                 line_total REAL NOT NULL DEFAULT 0,
                 FOREIGN KEY (expense_id) REFERENCES expenses(id) ON DELETE CASCADE
             );
+
+            CREATE TABLE IF NOT EXISTS bank_accounts (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                account_name TEXT NOT NULL,
+                account_type TEXT NOT NULL DEFAULT 'BANK' CHECK(account_type IN ('CASH', 'BANK')),
+                opening_balance REAL NOT NULL DEFAULT 0,
+                as_of_date TEXT DEFAULT '',
+                account_number TEXT DEFAULT '',
+                ifsc_code TEXT DEFAULT '',
+                holder_name TEXT DEFAULT '',
+                bank_name TEXT DEFAULT '',
+                branch_name TEXT DEFAULT '',
+                upi_id TEXT DEFAULT '',
+                is_active INTEGER NOT NULL DEFAULT 1,
+                created_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS bank_transactions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                account_id INTEGER NOT NULL,
+                transfer_group_id TEXT DEFAULT '',
+                txn_type TEXT NOT NULL CHECK(txn_type IN ('ADJUST_ADD', 'ADJUST_REDUCE', 'TRANSFER_IN', 'TRANSFER_OUT')),
+                txn_number TEXT UNIQUE NOT NULL,
+                txn_date TEXT NOT NULL,
+                party_name TEXT DEFAULT '',
+                payment_mode TEXT DEFAULT 'Cash',
+                amount REAL NOT NULL DEFAULT 0,
+                notes TEXT DEFAULT '',
+                created_by_user_id INTEGER,
+                created_at TEXT NOT NULL,
+                FOREIGN KEY (account_id) REFERENCES bank_accounts(id) ON DELETE CASCADE
+            );
+
+            CREATE TABLE IF NOT EXISTS automated_bills (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                schedule_number TEXT UNIQUE NOT NULL,
+                schedule_name TEXT DEFAULT '',
+                bill_type TEXT NOT NULL DEFAULT 'B2C' CHECK(bill_type IN ('B2B', 'B2C')),
+                customer_id INTEGER,
+                customer_name TEXT NOT NULL,
+                customer_phone TEXT DEFAULT '',
+                customer_gstin TEXT DEFAULT '',
+                customer_state TEXT DEFAULT 'Haryana',
+                customer_address TEXT DEFAULT '',
+                start_date TEXT NOT NULL,
+                end_date TEXT DEFAULT '',
+                repeat_every_n INTEGER NOT NULL DEFAULT 1,
+                repeat_unit TEXT NOT NULL DEFAULT 'Months' CHECK(repeat_unit IN ('Days', 'Weeks', 'Months', 'Years')),
+                payment_terms_days INTEGER NOT NULL DEFAULT 7,
+                next_run_date TEXT NOT NULL,
+                last_run_date TEXT DEFAULT '',
+                generated_count INTEGER NOT NULL DEFAULT 0,
+                status TEXT NOT NULL DEFAULT 'ACTIVE' CHECK(status IN ('ACTIVE', 'PAUSED', 'COMPLETED')),
+                items_json TEXT NOT NULL,
+                delivery_cost REAL NOT NULL DEFAULT 0,
+                label_printing_cost REAL NOT NULL DEFAULT 0,
+                additional_charges REAL NOT NULL DEFAULT 0,
+                additional_charge_label TEXT DEFAULT '',
+                additional_charge_gst_rate REAL NOT NULL DEFAULT 0,
+                discount_mode TEXT NOT NULL DEFAULT 'AFTER_TAX',
+                discount_amount REAL NOT NULL DEFAULT 0,
+                auto_round_off INTEGER NOT NULL DEFAULT 0,
+                grand_total REAL NOT NULL DEFAULT 0,
+                notes TEXT DEFAULT '',
+                created_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS audit_logs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                actor_user_id INTEGER,
+                actor_name TEXT DEFAULT '',
+                activity TEXT NOT NULL,
+                details TEXT DEFAULT '',
+                created_at TEXT NOT NULL
+            );
             """
         )
 
@@ -871,9 +946,33 @@ def init_db() -> None:
             "purchase_return_seq": "1",
             "debit_note_seq": "1",
             "po_seq": "1",
+            "bank_txn_seq": "1",
+            "autobill_seq": "1",
+            "invoice_theme": "Stylish",
+            "invoice_theme_color": "#4c3cce",
+            "invoice_print_options_json": '{"show_party_balance":true,"show_hsn":true,"show_phone":true,"show_signature":true,"show_bank":true,"show_qr":true}',
+            "thermal_template": "Compact",
+            "thermal_paper_size": "3 Inch",
+            "barcode_label_size": "50x25mm",
+            "reminder_config_json": '{"due_before_3d":true,"due_on_day":true,"low_stock":true,"daily_summary":false}',
+            "ca_sharing_json": '{"ca_name":"","ca_email":"","ca_phone":"","auto_share_gstr1":false,"auto_share_gstr2":false}',
+            "pos_settings_json": '{"hide_customer":false,"fully_paid":true,"round_off":true,"hide_mrp":false,"printer_type":"Thermal (3 Inch)"}',
         }
         for k, v in defaults.items():
             conn.execute("INSERT OR IGNORE INTO settings(key, value) VALUES (?, ?)", (k, v))
+
+        if conn.execute("SELECT COUNT(*) FROM bank_accounts WHERE account_type = 'CASH'").fetchone()[0] == 0:
+            conn.execute(
+                """INSERT INTO bank_accounts(account_name, account_type, opening_balance, as_of_date, bank_name, is_active, created_at)
+                   VALUES ('Cash in Hand', 'CASH', 0, ?, 'Cash Register', 1, ?)""",
+                (today_str(), now_iso()),
+            )
+        if conn.execute("SELECT COUNT(*) FROM bank_accounts WHERE account_type = 'BANK'").fetchone()[0] == 0:
+            conn.execute(
+                """INSERT INTO bank_accounts(account_name, account_type, opening_balance, as_of_date, account_number, ifsc_code, holder_name, bank_name, branch_name, upi_id, is_active, created_at)
+                   VALUES ('Primary HDFC Bank', 'BANK', 0, ?, '50200095425586', 'HDFC0003465', 'Vanya Traders', 'HDFC Bank', 'BHOPANI', '8510802777@hdfcbank', 1, ?)""",
+                (today_str(), now_iso()),
+            )
 
         user_count = conn.execute("SELECT COUNT(*) FROM users").fetchone()[0]
         if user_count == 0:
